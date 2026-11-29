@@ -19,21 +19,23 @@ if (indexable && goLiveMissing().length) {
 // owner-approved copy (2026-10-16, 2026-11-08) and are listed like every other page. /projects enters only once a tracker is current,
 // and a tracker past its reviewBy date stays out until it is updated (both noindex in their own markup too). The sitemap
 // is only advertised (robots.txt) and pages are only indexable when GOLIVE.indexing is on for a public build (golive.ts).
-const THIN = [...(LAUNCH_CARDS_ALLOWED ? [] : ['/new-launches']), '/investor-profile'];
+// /privacy is built in soft launch too (Rules 8d v7.6, Meta lead forms link to it) but stays out of the sitemap there.
+const THIN = [...(LAUNCH_CARDS_ALLOWED ? [] : ['/new-launches']), '/investor-profile', ...(LEAD_CAPTURE ? [] : ['/privacy'])];
 const intel = loadPublic();
 // Loading also validates market events and trackers, so a broken record stops the build before any page is rendered.
 const changes = loadChanges();
 
-// Pages that exist only with lead capture (golive.ts LEAD_CAPTURE, false in soft launch): Privacy, Terms and the Investor
-// Profile form. They live outside src/pages and are routed only while LEAD_CAPTURE is true, so in soft launch they are not
-// built at all (404) and never reach the sitemap.
-const GATED_PAGES = ['privacy', 'terms', 'investor-profile'];
+// Pages that live outside src/pages. Privacy is routed in every build (Rules 8d v7.6, owner 28 Nov 2026: Meta lead forms
+// link to it); in soft launch it stays out of the sitemap and the footer does not link it. Terms and the Investor Profile
+// form exist only with lead capture (golive.ts LEAD_CAPTURE, false in soft launch): in soft launch they are not built at
+// all (404) and never reach the sitemap.
+const ALWAYS_PAGES = ['privacy'];
+const GATED_PAGES = ['terms', 'investor-profile'];
 const gatedPages = {
   name: 'ck-gated-pages',
   hooks: {
     'astro:config:setup': ({ injectRoute }) => {
-      if (!LEAD_CAPTURE) return;
-      for (const p of GATED_PAGES) injectRoute({ pattern: `/${p}`, entrypoint: `./src/gated-pages/${p}.astro` });
+      for (const p of [...ALWAYS_PAGES, ...(LEAD_CAPTURE ? GATED_PAGES : [])]) injectRoute({ pattern: `/${p}`, entrypoint: `./src/gated-pages/${p}.astro` });
     },
   },
 };

@@ -1,8 +1,9 @@
 // Soft launch guard (Rules v5.9 section 8d, owner 2026-11-05). Run after `npm run build`.
-// With golive.ts softLaunch true (LEAD_CAPTURE false) the built site must have no lead capture, no legal pages and no
-// agency: no <form>, no wa.me link, no Turnstile script or widget, no form script, no link to /privacy or /terms, no
-// call-to-action button to /contact or #ask, no agency name, ORN, BRN, advertiser permit, Media Council or Trakheesi text,
-// and no Privacy, Terms or Investor Profile page (not built, not in the sitemap). The guard is run on a lead-capture build
+// With golive.ts softLaunch true (LEAD_CAPTURE false) the built site must have no lead capture and no agency: no <form>,
+// no wa.me link, no Turnstile script or widget, no form script, no link to /privacy or /terms, no call-to-action button
+// to /contact or #ask, no agency name, ORN, BRN, advertiser permit, Media Council or Trakheesi text, and no Terms or
+// Investor Profile page (not built, not in the sitemap). The Privacy page is built (Rules 8d v7.6, owner 28 Nov 2026: Meta
+// lead forms link to it) but nothing links to it and it stays out of the sitemap. The guard is run on a lead-capture build
 // too, where it must find each kind of problem, so it can never pass by matching nothing.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -47,7 +48,8 @@ export function softLaunchProblems(dir) {
     if (/wa\.me\/|api\.whatsapp\.com|wa\.link\//i.test(h)) out.push(`${r}: a WhatsApp link`);
     if (/challenges\.cloudflare\.com|data-sitekey=|class="(turnstile|nl-turnstile)"/.test(h)) out.push(`${r}: Turnstile`);
     if (/ck_attr|data-newsletter|id="lead-form"|id="profile-form"/.test(h)) out.push(`${r}: a form script or form markup`);
-    if (/href="(https:\/\/www\.sharjeelhashmat\.com)?\/(privacy|terms)(\.html)?["#?]/.test(h)) out.push(`${r}: a link to /privacy or /terms`);
+    // A link a visitor can follow (<a>): privacy.html's own canonical and og:url name /privacy on a public build.
+    if (/<a\b[^>]*\shref="(https:\/\/www\.sharjeelhashmat\.com)?\/(privacy|terms)(\.html)?["#?]/.test(h)) out.push(`${r}: a link to /privacy or /terms`);
     if (/href="(https:\/\/www\.sharjeelhashmat\.com)?\/investor-profile/.test(h)) out.push(`${r}: a link to /investor-profile`);
     // The 404 page's "Contact" button is navigation, kept on purpose (owner 2026-11-05); every other button to /contact or
     // #ask asks the visitor to enquire.
@@ -67,9 +69,9 @@ export function softLaunchProblems(dir) {
       if (/RealEstateAgent|"worksFor"|"identifier"/.test(ld)) out.push(`${r}: agency, BRN or permit in the JSON-LD`);
     }
   }
-  for (const p of ['privacy.html', 'terms.html', 'investor-profile.html']) if (existsSync(join(dir, p))) out.push(`${p}: built`);
+  for (const p of ['terms.html', 'investor-profile.html']) if (existsSync(join(dir, p))) out.push(`${p}: built`);
   for (const f of files.filter((x) => /sitemap.*\.xml$/.test(x))) {
-    if (/\/(privacy|terms|investor-profile)</.test(readFileSync(f, 'utf8'))) out.push(`${rel(dir, f)}: lists a page that is not built`);
+    if (/\/(privacy|terms|investor-profile)</.test(readFileSync(f, 'utf8'))) out.push(`${rel(dir, f)}: lists a page kept out of the soft-launch sitemap`);
   }
   for (const f of files.filter((x) => /\.(txt|xml)$/.test(x))) {
     const t = readFileSync(f, 'utf8');
@@ -89,7 +91,7 @@ test('golive.ts: soft launch is the committed state, lead capture follows it, an
   // The committed values (agency empty, softLaunch and indexing true): tests/finish-all.test.mjs "B: golive.ts ships ...".
 });
 
-test('soft launch guard: the build under test has no lead capture, no legal pages and no agency (or, with lead capture, skips)', () => {
+test('soft launch guard: the build under test has no lead capture, no Terms or Investor Profile and no agency (or, with lead capture, skips)', () => {
   if (BUILD.leadCapture) return;
   assert.deepEqual(softLaunchProblems(dist), []);
 });
@@ -97,7 +99,7 @@ test('soft launch guard: the build under test has no lead capture, no legal page
 test('soft launch guard: the same check finds every kind of problem in a lead-capture build, so it cannot pass vacuously', () => {
   const found = softLaunchProblems(leadCaptureDist().dir).join('\n');
   for (const want of ['contact.html: a <form> element', 'index.html: a WhatsApp link', 'contact.html: Turnstile', 'contact.html: a form script or form markup',
-    'index.html: a link to /privacy or /terms', 'index.html: a call to action to enquire', 'contact.html: loads form script', 'privacy.html: built', 'terms.html: built', 'investor-profile.html: built']) {
+    'index.html: a link to /privacy or /terms', 'index.html: a call to action to enquire', 'contact.html: loads form script', 'terms.html: built', 'investor-profile.html: built']) {
     assert.ok(found.includes(want), `the guard must report "${want}"`);
   }
 });
@@ -115,9 +117,10 @@ test('soft launch guard: agency, ORN, BRN, permit, Media Council and Trakheesi t
   assert.deepEqual(probe('Corner unit, born and raised, Bornholm'), [], 'whole words only');
 });
 
-test('soft launch: Privacy, Terms and the Investor Profile are not built and not in the sitemap; robots and noindex follow the mode', () => {
+test('soft launch: Privacy is built, Terms and the Investor Profile are not; none is in the sitemap; robots and noindex follow the mode', () => {
   if (BUILD.leadCapture) return;
-  for (const p of ['privacy.html', 'terms.html', 'investor-profile.html']) assert.equal(existsSync(join(dist, p)), false, p);
+  for (const p of ['terms.html', 'investor-profile.html']) assert.equal(existsSync(join(dist, p)), false, p);
+  assert.ok(existsSync(join(dist, 'privacy.html')), 'privacy.html is built (Rules 8d v7.6)');
   const robots = readFileSync(join(dist, 'robots.txt'), 'utf8');
   const headers = readFileSync(join(dist, '_headers'), 'utf8');
   const pages = walk(dist).filter((f) => f.endsWith('.html'));
@@ -140,6 +143,23 @@ test('soft launch: Privacy, Terms and the Investor Profile are not built and not
     for (const f of pages) assert.match(readFileSync(f, 'utf8'), /<meta name="robots" content="noindex,nofollow">/, f);
     assert.deepEqual(readdirSync(dist).filter((f) => /sitemap/.test(f)), []);
   }
+});
+
+test('soft launch: the Privacy page carries the Meta lead form sentences and the new date; only mailto or tel links; no form', () => {
+  if (BUILD.leadCapture) return;
+  const h = readFileSync(join(dist, 'privacy.html'), 'utf8');
+  const main = h.match(/<main id="main">([\s\S]*?)<\/main>/)[1];
+  const t = textOf(main).replace(/\s+/g, ' ');
+  for (const s of [
+    'Last updated: 28 November 2026',
+    'It also covers details you send me through my property enquiry forms on Facebook and Instagram (Meta lead forms).',
+    'If you submit a Meta lead form, I collect the details in it: name, phone, email, and your answers about budget, timing, funds and who you are buying for.',
+    "If you ask me to register an expression of interest or reserve a unit, I share the details needed for that with the project's developer and the licensed brokerage I work through. I don't sell your data or share it for anyone else's marketing.",
+  ]) assert.ok(t.includes(s), s.slice(0, 60));
+  for (const m of main.matchAll(/href="([^"]+)"/g)) assert.match(m[1], /^(mailto|tel):/, m[1]);
+  assert.doesNotMatch(h, /<form\b/i);
+  // No page links to it (<a>), the footer included; its own canonical and og:url on a public build are not links.
+  for (const f of walk(dist).filter((x) => x.endsWith('.html'))) assert.doesNotMatch(readFileSync(f, 'utf8'), /<a\b[^>]*\shref="(https:\/\/www\.sharjeelhashmat\.com)?\/privacy/, f);
 });
 
 test('soft launch: /contact and the footer keep the phone and email as plain tel: and mailto: links', () => {

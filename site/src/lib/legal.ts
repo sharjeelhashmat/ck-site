@@ -1,7 +1,9 @@
 // Legal copy. Terms are carried over from the live site (last updated 5 September 2026). Section 4 changed 2026-09-21: verdict labels are BUY / WATCH / PASS (decision 1 of the Investment Intelligence System).
 // Privacy is the live text with ONLY the sections that describe infrastructure changed (2, 4, 5, 7) so they stay true
-// after the move off Firebase. Every changed sentence is listed in CHANGES_FOR_APPROVAL.md. Owner approval required
-// before publishing (legal wording is a claim in the owner's name).
+// after the move off Firebase. Every changed sentence is listed in CHANGES_FOR_APPROVAL.md. Legal wording is a claim in
+// the owner's name: every change needs owner approval. 28 November 2026 (Rules 8d v7.6): published in soft launch too, for
+// Meta lead forms, with the Meta lead form sentences in sections 1, 2 and 5; owner "privacy approved" and "EXECUTE",
+// 28 Nov 2026.
 import { AFFILIATION_LINE, ANALYTICS_TOKEN, SITE } from './site';
 import { PROFILE_ENABLED, PROFILE_PRIVACY_LINE } from './profile';
 
@@ -10,7 +12,8 @@ const mail = `<a href="mailto:${SITE.email}">${SITE.email}</a>`;
 
 // Move this date whenever the published Privacy text changes (owner approval required for every change).
 // 27 September 2026: newsletter disclosures in sections 2, 4 and 5, and the analytics sentence in section 5.
-export const PRIVACY_UPDATED = '27 September 2026';
+// 28 November 2026: Meta lead forms in sections 1 and 2, and sharing for an expression of interest or reservation in section 5.
+export const PRIVACY_UPDATED = '28 November 2026';
 
 // Section 5 analytics sentence follows the build: it names Cloudflare Web Analytics only when the beacon is actually on
 // (ANALYTICS_TOKEN is set), so the policy is true before and after CF_ANALYTICS_TOKEN is configured.
@@ -21,13 +24,14 @@ export const PRIVACY: LegalSection[] = [
   {
     h: '1. Who this policy covers',
     p: [
-      `This policy applies to sharjeelhashmat.com and describes how ${SITE.name} ("I", "me"), as the data controller, collects, uses and stores personal data from visitors, enquirers and clients in connection with UAE real estate services. This site is operated as a personal brand by ${SITE.name}, a freelance property consultant${AFFILIATION_LINE ? ` working with ${SITE.brokerage}; the BRN registration reference is shown in the site's footer and About page for regulatory purposes` : ''}.`,
+      `This policy applies to sharjeelhashmat.com and describes how ${SITE.name} ("I", "me"), as the data controller, collects, uses and stores personal data from visitors, enquirers and clients in connection with UAE real estate services. This site is operated as a personal brand by ${SITE.name}, a freelance property consultant${AFFILIATION_LINE ? ` working with ${SITE.brokerage}; the BRN registration reference is shown in the site's footer and About page for regulatory purposes` : ''}. It also covers details you send me through my property enquiry forms on Facebook and Instagram (Meta lead forms).`,
     ],
   },
   {
     h: '2. What I collect',
     p: [
       `Contact and enquiry details you submit through the site's forms (name, email, phone, country, budget range, timeline, message, and, for sell enquiries, property details); ROI Calculator inputs, which are processed in your browser and are not stored unless you separately submit them via an enquiry form; and standard technical data (such as IP address and browser information) collected automatically by the hosting and security infrastructure described below, including a bot check (Cloudflare Turnstile) on the enquiry forms. I do not knowingly collect any special category (sensitive) personal data through this site.`,
+      `If you submit a Meta lead form, I collect the details in it: name, phone, email, and your answers about budget, timing, funds and who you are buying for.`,
       ...(PROFILE_ENABLED ? [PROFILE_PRIVACY_LINE] : []),
       `If you subscribe to the newsletter, I collect your email address, the date you subscribed and the page you subscribed from.`,
       `If you unsubscribe from the newsletter, you may optionally tell me why. If you do, I store that reason against your subscriber record to help me improve the newsletter; it is never shared externally.`,
@@ -50,6 +54,7 @@ export const PRIVACY: LegalSection[] = [
     h: '5. Third parties and where data is stored',
     p: [
       `Enquiry data and newsletter subscriber records are stored using Cloudflare (Workers and the D1 database, with Turnstile for bot protection), which acts as a data processor on my behalf. Emails to you (the acknowledgement described above, and the newsletter if you subscribe) are delivered through Resend, and my own mailbox is hosted by Zoho Mail; each acts as a data processor for that purpose. These providers maintain their own contractual and technical safeguards for data they process, and data may be held on servers outside the UAE, including in Europe, as part of their standard infrastructure — a cross-border transfer the PDPL permits provided appropriate safeguards are in place, which I consider these providers' standing data-processing terms and security certifications to satisfy. Data is not otherwise shared with third parties except where required by UAE law or regulatory authority (for example DLD/RERA in connection with a specific transaction).`,
+      `If you ask me to register an expression of interest or reserve a unit, I share the details needed for that with the project's developer and the licensed brokerage I work through. I don't sell your data or share it for anyone else's marketing.`,
       ANALYTICS_LINE,
     ],
   },

@@ -20,15 +20,15 @@ const htmlFiles = walk(dist).filter((f) => f.endsWith('.html'));
 const LEAD = leadCaptureDist().dir;
 const readLead = (p) => readFileSync(join(LEAD, p), 'utf8');
 const leadHtmlFiles = walk(LEAD).filter((f) => f.endsWith('.html'));
-// Not built in soft launch (404): they exist only with lead capture.
-const GATED = ['/privacy', '/terms', '/investor-profile'];
+// Not built in soft launch (404): they exist only with lead capture. Privacy is built in every mode (Rules 8d v7.6).
+const GATED = ['/terms', '/investor-profile'];
 
 // Every path in the live sitemap on 2026-09-20 (see MIGRATION.md).
 const LEGACY = ['/', '/buy', '/invest', '/sell', '/areas', '/new-launches', '/insights', '/about', '/contact', '/privacy', '/terms',
   '/areas/downtown-dubai', '/areas/dubai-marina', '/areas/dubai-hills', '/areas/dubai-creek-harbour', '/areas/dubai-islands',
   '/areas/palm-jumeirah', '/areas/palm-jebel-ali', '/areas/dubai-maritime-city'];
 
-test('every legacy URL still resolves to a built page (301 map is identity); soft launch: Privacy and Terms are not built', () => {
+test('every legacy URL still resolves to a built page (301 map is identity); soft launch: Terms is not built, Privacy is', () => {
   for (const p of LEGACY) {
     const f = p === '/' ? 'index.html' : p.slice(1) + '.html';
     assert.ok(existsSync(join(LEAD, f)), `lead capture: missing ${f}`);
