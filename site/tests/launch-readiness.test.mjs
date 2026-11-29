@@ -92,10 +92,10 @@ test('privacy: missing retention periods warn now, fail once PRIVACY_RETENTION_R
   assert.deepEqual(seeded(({ file }) => rmSync(file('privacy.html')), LEAD_OPTS, LEAD), ['privacy']);
 });
 
-test('privacy, soft launch: no Privacy page is the expectation; a built one fails', () => {
+test('privacy, soft launch: the Privacy page is built (Rules 8d v7.6, Meta lead forms); a build without it fails', () => {
   if (BUILD.leadCapture) return;
-  assert.deepEqual(checkReadiness(dist, { indexable }).filter((x) => x.rule === 'privacy'), [], 'no privacy row at all');
-  assert.deepEqual(seeded(({ write }) => write('privacy.html', readFileSync(join(LEAD, 'privacy.html'), 'utf8'))), ['privacy']);
+  assert.deepEqual(checkReadiness(dist, { indexable }).filter((x) => x.rule === 'privacy' && x.level === 'FAIL'), [], 'no privacy failure');
+  assert.deepEqual(seeded(({ file }) => rmSync(file('privacy.html'))), ['privacy']);
 });
 
 test('noindex: a non-indexable build with a sitemap, a Sitemap line, a page without noindex or no X-Robots-Tag fails', () => {

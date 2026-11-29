@@ -21,7 +21,8 @@ const read = (p) => readFileSync(join(dist, p), 'utf8');
 // launch builds none of them. The lead-capture expectations run on a lead-capture build (site/dist when it has it).
 const LEAD = leadCaptureDist().dir;
 const readLead = (p) => readFileSync(join(LEAD, p), 'utf8');
-const GATED = ['privacy.html', 'terms.html', 'investor-profile.html'];
+// Not built in soft launch. Privacy is built in every mode (Rules 8d v7.6, Meta lead forms).
+const GATED = ['terms.html', 'investor-profile.html'];
 const src = (p) => readFileSync(join(root, p), 'utf8');
 const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]));
 const htmlIn = (d) => walk(d).filter((f) => f.endsWith('.html'));
