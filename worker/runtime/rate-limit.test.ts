@@ -22,6 +22,17 @@ const hit = (method: string, path: string, ip: string, e: Env, body?: string) =>
     body,
   }), e);
 
+// The local Rate Limiting binding (miniflare) counts in fixed windows aligned to the wall clock
+// (epoch = floor(Date.now() / period)), so a burst that crosses a minute boundary starts a fresh count and the request
+// over the limit is let through (CI run 46862860722: 400 instead of 429 at 10:37:00). Before a burst that must stay in
+// one window, wait for the next minute when less than MIN_LEFT_MS of the current one is left.
+const MIN_LEFT_MS = 5_000;
+const msLeftInMinute = (now: number) => 60_000 - (now % 60_000);
+async function freshWindowIfNearlyOver(now = Date.now()) {
+  const left = msLeftInMinute(now);
+  if (left < MIN_LEFT_MS) await new Promise((r) => setTimeout(r, left + 250));
+}
+
 async function burst(method: string, path: string, n: number, ip: string, e: Env, body?: string) {
   const out: number[] = [];
   for (let i = 0; i < n; i++) out.push((await hit(method, path, ip, e, body)).status);
@@ -55,13 +66,20 @@ describe('rate limits per route and IP', () => {
     it(`${path}: 20 a minute per IP (GET and POST together), then 429 with Retry-After`, async () => {
       const e = limited();
       const ip = freshIp();
+      await freshWindowIfNearlyOver();
       const first = [...(await burst('GET', path, 10, ip, e)), ...(await burst('POST', path, 10, ip, e, ''))];
       expect(first.every((s) => s !== 429), first.join(',')).toBe(true);
       const over = await hit('POST', path, ip, e, '');
       expect(over.status).toBe(429);
       expect(over.headers.get('retry-after')).toBe('60');
-    });
+    }, 15_000);
   }
+
+  it('the window helper: waits only when less than 5 s of the minute is left', () => {
+    expect(msLeftInMinute(Date.UTC(2026, 11, 2, 10, 36, 58, 500))).toBe(1_500);
+    expect(msLeftInMinute(Date.UTC(2026, 11, 2, 10, 37, 0, 0))).toBe(60_000);
+    expect(msLeftInMinute(Date.UTC(2026, 11, 2, 10, 36, 30, 0))).toBe(30_000);
+  });
 
   it('/api/newsletter/unsubscribe/feedback: 10 a minute per IP', async () => {
     const e = limited();
