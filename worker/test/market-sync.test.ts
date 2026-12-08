@@ -9,9 +9,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { buildArtifact, validateArtifact } from '../scripts/market-sync/artifact';
 import { badRowsProblem, CsvParser, DLD_TX_COLUMNS, DldProjectsAggregator, DldTxAggregator, isoDate, parseAdrec, parseCsv, safeUrl } from '../scripts/market-sync/dld';
-import { buildSql, cacheRows, checkSql } from '../scripts/market-sync/sql';
+import { buildSql, cacheRows, checkSql, GUARD_BASELINE_FROM } from '../scripts/market-sync/sql';
 import { priorPeriod, ytdPeriod } from '../src/market-core';
-import { apiRecords, DLD_PAGE_SIZES, DLD_PROJECTS_API, DLD_RETRY_WAITS_MS, DLD_TX_API, f5SupportId, fetchPage, pageDataset, pageUrl, readDld, runApply, runDld, type Ctx } from '../scripts/market-sync/sync';
+import { apiRecords, DLD_DATE_FILTERS, DLD_PAGE_SIZES, DLD_PROJECTS_API, DLD_RETRY_WAITS_MS, DLD_TX_API, f5SupportId, fetchPage, findDateFilter, pageByDay, pageDataset, pageUrl, readDld, runApply, runDld, type Ctx } from '../scripts/market-sync/sync';
 import { csvLine, fixtureLines, HEADER, row } from './market-fixture';
 
 const TODAY = '2026-10-16';
@@ -32,6 +32,9 @@ function aggregate(lines = fixtureLines(), eol = '\n') {
 
 let n = 0;
 const uuid = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`;
+
+// Runs on the post-2026-12-08 footing (the 90% guard compares only those): started after GUARD_BASELINE_FROM.
+const AFTER = { startedAt: '2026-12-09T02:23:00.000Z' };
 
 function sqlFor(a: DldTxAggregator, over: Partial<Parameters<typeof buildSql>[0]> = {}) {
   return buildSql({
@@ -223,14 +226,23 @@ describe('sanity guard', () => {
 
   it('rows_total below 90% of the previous run: DLD tables keep the previous data, run is not ok, events row written', () => {
     const d = db();
-    d.exec(sqlFor(aggregate()));
+    d.exec(sqlFor(aggregate(), AFTER));
     const before = d.prepare('SELECT COUNT(*) AS c, SUM(res_sales_value) AS v FROM dld_area_month').get();
-    d.exec(sqlFor(aggregate(fixtureLines().slice(0, 150))));
+    d.exec(sqlFor(aggregate(fixtureLines().slice(0, 150)), { startedAt: '2026-12-10T02:23:00.000Z' }));
     expect(d.prepare('SELECT COUNT(*) AS c, SUM(res_sales_value) AS v FROM dld_area_month').get()).toEqual(before);
     const runs = d.prepare('SELECT ok, dld_written, error FROM market_sync_runs ORDER BY rowid').all() as { ok: number; dld_written: number; error: string | null }[];
     expect(runs.map((r) => [r.ok, r.dld_written])).toEqual([[1, 1], [0, 0]]);
     expect(runs[1]!.error).toMatch(/below 90% of the previous run/);
     expect(d.prepare("SELECT COUNT(*) AS c FROM events WHERE type = 'market_sync_failed'").get()).toEqual({ c: 1 });
+  });
+
+  it('the 90% guard ignores runs before GUARD_BASELINE_FROM (the full-file counts before the 2025-onward API read)', () => {
+    const d = db();
+    d.exec(sqlFor(aggregate(), { startedAt: '2026-12-01T06:57:00.000Z', finishedAt: '2026-12-01T07:00:00.000Z' }));
+    d.exec(sqlFor(aggregate(fixtureLines().slice(0, 150))));
+    const runs = d.prepare('SELECT ok, dld_written FROM market_sync_runs ORDER BY rowid').all() as { ok: number; dld_written: number }[];
+    expect(runs.map((r) => [r.ok, r.dld_written])).toEqual([[1, 1], [1, 1]]);
+    expect(GUARD_BASELINE_FROM).toBe('2026-12-08T14:30:00.000Z');
   });
 
   it('rows_total at or above 90% replaces the DLD tables in full (DELETE + INSERT)', () => {
@@ -462,7 +474,10 @@ describe('ADREC parsing and logging', () => {
     const logs: string[] = [];
     const urls: string[] = [];
     const keys = new Set<string>();
-    const txRows = toObjects(fixtureLines());
+    // The fixture plus one sale in the probe week (2-9 Mar 2025), which the date-filter check needs.
+    const lines = [...fixtureLines(), row({ worth: 3e6, area: 'Alpha', date: '2025-03-04' })];
+    const txRows = toObjects(lines);
+    const since2025 = txRows.filter((r) => r.instance_date! >= '2025-01-01' && r.instance_date! <= TODAY).length;
     const projRows = toObjects([csvLine(PROJECT_HEADER), PROJECT_LINE]);
     const fake: typeof fetch = async (input, init) => {
       const u = String(input);
@@ -480,16 +495,19 @@ describe('ADREC parsing and logging', () => {
     for (const secret of [KEY, 'TOKEN-SECRET']) expect(all).not.toContain(secret);
     expect(logs.join('\n')).not.toContain('?');
     expect(urls.every((u) => !u.includes(KEY))).toBe(true);
-    expect(logs).toContain(`dataset 470061: done, HTTP 200, ${fixtureLines().length - 1} rows in 1 pages`);
-    expect(summary.rows_total).toBe(fixtureLines().length - 1);
+    expect(logs).toContain('dataset 470061: date filter form 1 works (1 rows in the probe week)');
+    expect(logs.some((l) => l.startsWith(`dataset 470061: done, HTTP 200, ${since2025} rows in 654 days`))).toBe(true);
+    expect(summary.rows_total).toBe(since2025);
+    expect(since2025).toBeLessThan(lines.length - 1); // rows before 2025 are not read
     expect(summary.projects_rows).toBe(1);
     expect(summary.projects_rows_bad).toBe(0);
     expect(summary.errors).toBe('none');
     const v = validateArtifact(JSON.parse(JSON.stringify(artifact)), TODAY);
     expect(v.errors).toEqual([]);
     // Same aggregates as the CSV path on the same rows.
-    expect(v.tx!.areaMonths).toEqual(aggregate().areaMonths());
-    expect(v.tx!.monthTotals).toEqual(aggregate().monthTotals());
+    expect(v.tx!.areaMonths).toEqual(aggregate(lines).areaMonths());
+    expect(v.tx!.monthTotals).toEqual(aggregate(lines).monthTotals());
+    expect(v.tx!.asOf).toBe(aggregate(lines).asOf);
     // Dated by load_timestamp (15 Jun), not the run date, all the way into the validated artifact.
     expect(v.projects!.as_of).toBe('2026-06-15');
     delete process.env.CLOUDFLARE_API_TOKEN;
@@ -513,14 +531,14 @@ describe('market_cache in the sync import (B1)', () => {
 
   it('writes areas and area bodies for every complete period, in the same import and behind the same sanity guard', () => {
     const d = db();
-    d.exec(sqlFor(aggregate()));
+    d.exec(sqlFor(aggregate(), AFTER));
     const keys = (d.prepare('SELECT key FROM market_cache ORDER BY key').all() as { key: string }[]).map((r) => r.key);
     expect(keys.some((k) => k.startsWith('areas:2026-H1'))).toBe(true);
     expect(keys.some((k) => k.startsWith('area:2026-H1:'))).toBe(true);
     expect(keys.every((k) => !k.includes('2026-H2') && !k.includes('2026-Q4'))).toBe(true);
     // A run that fails the sanity guard leaves the old bodies with the old data.
     const before = d.prepare('SELECT key, body FROM market_cache ORDER BY key').all();
-    d.exec(sqlFor(aggregate(fixtureLines().slice(0, 3)), { runId: 'run-small' }));
+    d.exec(sqlFor(aggregate(fixtureLines().slice(0, 3)), { runId: 'run-small', startedAt: '2026-12-10T02:23:00.000Z' }));
     expect(d.prepare("SELECT dld_written FROM market_sync_runs WHERE run_id = 'run-small'").get()).toEqual({ dld_written: 0 });
     expect(d.prepare('SELECT key, body FROM market_cache ORDER BY key').all()).toEqual(before);
   });
@@ -696,6 +714,59 @@ describe('Data.Dubai API pager', () => {
     expect(calls).toBe(0);
   });
 
+  it('date filter: picks the first form the API honours; an ignored filter (rows outside the week) is not accepted', async () => {
+    const rows = [{ instance_date: '2025-03-04', a_col: 1 }, { instance_date: '2024-01-01', a_col: 2 }];
+    // Form 1 answers 400, form 2 is ignored (returns everything), form 3 works.
+    const api: typeof fetch = async (u) => {
+      const f = new URL(String(u)).searchParams.get('filter') ?? '';
+      if (f.includes(">='2025-03-02'")) return new Response('{"e":1}', { status: 400, headers: { 'content-type': 'application/json' } });
+      if (f.includes('00:00:00')) return new Response(JSON.stringify(rows), { headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify([rows[0]]), { headers: { 'content-type': 'application/json' } });
+    };
+    const log: string[] = [];
+    expect(await findDateFilter(ctxWith(api, log), DLD_TX_API, 'tx', 'instance_date', isoDate)).toBe(2);
+    expect(log).toEqual(['tx: date filter form 3 works (1 rows in the probe week)']);
+    const none: typeof fetch = async () => new Response(JSON.stringify(rows), { headers: { 'content-type': 'application/json' } });
+    await expect(findDateFilter(ctxWith(none), DLD_TX_API, 'tx', 'instance_date', isoDate)).rejects.toThrow(/no date filter form works \(form 1: HTTP 200, 2 rows, not all in the week; form 2/);
+    expect(DLD_DATE_FILTERS[0]!('instance_date', '2025-01-01', '2025-01-02')).toBe("instance_date>='2025-01-01' AND instance_date<'2025-01-02'");
+    expect(pageUrl(DLD_TX_API, 1000, 0, null, "instance_date>='2025-01-01' AND instance_date<'2025-01-02'")).toBe(`${DLD_TX_API}?limit=1000&offset=0&filter=instance_date%3E='2025-01-01'%20AND%20instance_date%3C'2025-01-02'`);
+  });
+
+  it('by day: pages a busy day past 1,000 rows, retries a 408, reads only the days asked for', async () => {
+    const rows = [
+      { instance_date: '2025-03-04', a_col: 'p' },
+      ...Array.from({ length: 1500 }, (_, i) => ({ instance_date: '2025-03-05', a_col: String(i) })),
+      { instance_date: '2025-03-07', a_col: 'q' },
+      { instance_date: '2024-12-31', a_col: 'old' },
+    ];
+    let t408 = 0;
+    const api: typeof fetch = async (u) => {
+      if (new URL(String(u)).searchParams.get('offset') === '1000' && !t408++) return new Response('{}', { status: 408, headers: { 'content-type': 'application/json' } });
+      return servePage(rows, String(u));
+    };
+    const out: (string[] | null)[] = [];
+    const log: string[] = [];
+    const r = await pageByDay(ctxWith(api, log), DLD_TX_API, 'tx', 'id', ['instance_date', 'a_col'], '2025-03-04', '2025-03-07', isoDate, (f) => out.push(f));
+    expect(r).toMatchObject({ rows: 1502, days: 4 });
+    expect(out[0]).toEqual(['instance_date', 'a_col']);
+    expect(out).toHaveLength(1503);
+    expect(t408).toBe(2);
+    expect(log.some((l) => l.includes('HTTP 408, retry 1'))).toBe(true);
+  });
+
+  it('by day: one failing day stops the other workers and fails the dataset', async () => {
+    let calls = 0;
+    const api: typeof fetch = async (u) => {
+      calls++;
+      const f = new URL(String(u)).searchParams.get('filter') ?? '';
+      if (f.includes("'2025-03-02'")) return servePage([{ instance_date: '2025-03-04', a_col: 1 }], String(u));
+      if (f.includes("'2025-01-02' AND")) return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } });
+      return new Response('[]', { headers: { 'content-type': 'application/json' } });
+    };
+    await expect(pageByDay(ctxWith(api), DLD_TX_API, 'tx', 'id', ['instance_date', 'a_col'], '2025-01-01', '2026-12-31', isoDate, () => {})).rejects.toThrow(/HTTP 404/);
+    expect(calls).toBeLessThan(20);
+  });
+
   it('epoch-millisecond dates are read too', () => {
     expect(isoDate('1767225600000')).toBe('2026-01-01');
   });
@@ -710,6 +781,10 @@ function toObjects(lines: string[]): Record<string, string>[] {
 /** Serves rows by the URL's limit/offset, as a JSON array (optionally capping the page size like a strict server). */
 function servePage(rows: unknown[], url: string, cap = Infinity): Response {
   const q = new URL(url).searchParams;
+  // Honours filter form 1 (instance_date>='F' AND instance_date<'T') like the real API is expected to.
+  const m = /^instance_date>='(\d{4}-\d{2}-\d{2})' AND instance_date<'(\d{4}-\d{2}-\d{2})'$/.exec(q.get('filter') ?? '');
+  if (q.get('filter') && !m) return new Response('{"error":"bad filter"}', { status: 400, headers: { 'content-type': 'application/json' } });
+  if (m) rows = rows.filter((r) => { const d = String((r as Record<string, unknown>).instance_date); return d >= m[1]! && d < m[2]!; });
   const limit = Math.min(Number(q.get('limit')), cap);
   const offset = Number(q.get('offset'));
   return new Response(JSON.stringify(rows.slice(offset, offset + limit)), { headers: { 'content-type': 'application/json' } });
