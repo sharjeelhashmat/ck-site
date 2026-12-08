@@ -122,9 +122,10 @@ export function parseCsv(text: string): (string[] | null)[] {
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-/** YYYY-MM-DD from "YYYY-MM-DD…", "DD-MM-YYYY" or "DD/MM/YYYY"; null otherwise. */
+/** YYYY-MM-DD from "YYYY-MM-DD…", "DD-MM-YYYY", "DD/MM/YYYY" or epoch milliseconds (an API may send those); null otherwise. */
 export function isoDate(s: string): string | null {
   const t = s.trim();
+  if (/^\d{12,13}$/.test(t)) return new Date(Number(t)).toISOString().slice(0, 10);
   if (DATE_RE.test(t.slice(0, 10))) return t.slice(0, 10);
   const m = /^(\d{2})[-/](\d{2})[-/](\d{4})/.exec(t);
   return m ? `${m[3]}-${m[2]}-${m[1]}` : null;
@@ -146,9 +147,15 @@ export class DldTxAggregator {
   private totals = new Map<string, MonthTotal>();
 
   private readonly today: string;
+  private readonly expectedColumns: number | null;
 
-  constructor(today: string) {
+  /**
+   * expectedColumns: the exact header width to insist on (the CSV file: 47), or null when the records carry only the
+   * named columns this sync reads (the Data.Dubai API path, which builds each record from field names).
+   */
+  constructor(today: string, expectedColumns: number | null = DLD_TX_COLUMN_COUNT) {
     this.today = today;
+    this.expectedColumns = expectedColumns;
   }
 
   /** A header record (re)sets the column positions. Throws when a column this sync reads is missing. */
@@ -161,7 +168,7 @@ export class DldTxAggregator {
       idx[k] = i;
     }
     if (missing.length) throw new Error(`dld_transactions: column(s) not found: ${missing.join(', ')}`);
-    if (fields.length !== DLD_TX_COLUMN_COUNT) throw new Error(`dld_transactions: header has ${fields.length} columns, expected ${DLD_TX_COLUMN_COUNT}`);
+    if (this.expectedColumns !== null && fields.length !== this.expectedColumns) throw new Error(`dld_transactions: header has ${fields.length} columns, expected ${this.expectedColumns}`);
     this.idx = idx;
     this.width = fields.length;
   }

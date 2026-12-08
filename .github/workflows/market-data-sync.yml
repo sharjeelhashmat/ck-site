@@ -5,7 +5,10 @@ name: market-data-sync
 # While the UAE PC is off, a dld job is always queued (GitHub drops a self-hosted job after 24 h in the queue; the next
 # 12-hourly run queues a fresh one), so the sync runs as soon as the PC is next on, with no time limit.
 # Data.Dubai serves its open data to UAE requests only, so the DLD download runs on the owner's PC in the UAE
-# (self-hosted runner, labels self-hosted + ck-uae) with no secrets, and hands over an aggregate-only JSON. The apply job
+# (self-hosted runner, labels self-hosted + ck-uae) and hands over an aggregate-only JSON. Since 2026-12-08 (owner
+# EXECUTE token sync) it reads Data.Dubai's documented Data API with the owner's API key (secret DATA_DUBAI_TOKEN, given
+# to that one step only, sent only as the x-gateway-apikey header); the old public file listing is blocked by data.dubai.
+# dld exits non-zero when every DLD dataset failed, so a broken download shows red on the PC job itself. The apply job
 # (GitHub-hosted, environment market-data, D1-only token) validates that JSON as untrusted input, fetches the ADREC feed
 # itself and writes ONLY aggregates to D1 through one fixed SQL file. dld's first step only marks that the job reached the
 # PC (job output started=true). If dld did not succeed and never started (PC off: GitHub reports cancelled, skipped or
@@ -53,7 +56,8 @@ jobs:
     needs: gate
     if: github.ref == 'refs/heads/phase2-site' && needs.gate.outputs.run == 'true'
     runs-on: [self-hosted, ck-uae]
-    timeout-minutes: 60
+    # The API serves rows in pages (about 1.8 million transaction rows): allow up to 3 hours (the script stops at 170 min).
+    timeout-minutes: 180
     permissions:
       contents: read
     defaults:
@@ -77,8 +81,11 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
-      # Downloads the public DLD files (about 700 MB, once a week) and writes only aggregates; no credentials in this job.
+      # Pages through the DLD open data on Data.Dubai's Data API (once a week) and writes only aggregates. The API key is
+      # in this step's environment only; the script never logs it, the URLs' query strings or any row values.
       - name: Download and aggregate DLD open data
+        env:
+          DATA_DUBAI_TOKEN: ${{ secrets.DATA_DUBAI_TOKEN }}
         run: node scripts/market-sync/sync.ts dld --out market-dld.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
