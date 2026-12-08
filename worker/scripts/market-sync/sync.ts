@@ -1,6 +1,7 @@
 // Market-data sync, run by .github/workflows/market-data-sync.yml from the worker/ directory, in two jobs:
 //
-//   job "dld" (the owner's PC in the UAE; Data.Dubai serves UAE requests only; no secrets; no npm install, so no
+//   job "dld" (the owner's PC in the UAE; Data.Dubai serves UAE requests only; one secret, the Data.Dubai API key in
+//   env DATA_DUBAI_TOKEN, sent only as the x-gateway-apikey header to apis.data.dubai; no npm install, so no
 //   dependency code runs on the PC: plain Node runs this file with type stripping, hence the .ts import extensions and
 //   no enums or parameter properties anywhere in its imports):
 //     node scripts/market-sync/sync.ts dld --out market-dld.json
@@ -8,93 +9,201 @@
 //     npx --no-install tsx scripts/market-sync/sync.ts apply --dld market-dld.json --sql market-sync.sql --state market-sync.state.json
 //     npx --no-install tsx scripts/market-sync/sync.ts check --sql market-sync.sql --state market-sync.state.json
 //
-// "dld" downloads the public DLD open data (no login, no key), parses it as RFC 4180 CSV in a stream and writes only
-// aggregates. "apply" validates that file as untrusted input, fetches the ADREC feed itself and always writes the SQL
+// "dld" pages through the DLD open data on Data.Dubai's Data API (JSON rows) and writes only aggregates; it exits
+// non-zero when every dataset failed. "apply" validates that file as untrusted input, fetches the ADREC feed itself and always writes the SQL
 // file: the data, or a failure record (Dubai then keeps its last good data). Logs show host and path only.
 import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { buildArtifact, cleanError, MAX_ARTIFACT_BYTES, validateArtifact, type ValidDld } from './artifact.ts';
-import { badRowsProblem, CsvParser, DldProjectsAggregator, DldTxAggregator, parseAdrec, safeUrl, type AdrecYtd } from './dld.ts';
+import { badRowsProblem, DLD_PROJECT_COLUMNS, DLD_PROJECT_LOADED, DLD_TX_COLUMNS, DldProjectsAggregator, DldTxAggregator, parseAdrec, safeUrl, type AdrecYtd } from './dld.ts';
 import { buildSql, checkSql } from './sql.ts';
 
-export const DLD_LIST_URL = (datasetId: number) =>
-  `https://data.dubai/o/dda/data-services/dataset-download?datasetId=${datasetId}&page=1&pageSize=30&sortDir=desc`;
+/**
+ * Data.Dubai's documented Data API (dataset page, Additional Information > Data API; read 2026-12-08): a row query API,
+ * GET <endpoint>?limit=&offset=&order_by=, key in the header x-gateway-apikey (the key does not expire). Without a key
+ * it answers HTTP 401 JSON {"Exception": "API Gateway encountered an error. ... Unauthorized application request ..."}.
+ * The old public listing (/o/dda/data-services/dataset-download) has answered with an F5 "Request Rejected" page since
+ * 2026-12-08, so it is no longer used.
+ */
+export const DLD_TX_API = 'https://apis.data.dubai/open/dld/dld_transactions-open-api';
+export const DLD_PROJECTS_API = 'https://apis.data.dubai/open/dld/dld_projects-open-api';
+export const DLD_API_KEY_ENV = 'DATA_DUBAI_TOKEN';
 export const DLD_TX_DATASET = 470061;
 export const DLD_PROJECTS_DATASET = 467654;
 export const ADREC_URL = 'https://adrec.gov.ae/api/feature/MarketPerformance/AdrecStatistics';
 
-type Fetch = typeof fetch;
-export interface Ctx { fetch: Fetch; log: (s: string) => void; now: () => Date; uuid: () => string }
+/** Page sizes, largest first. The API caps "limit" at a maximum it does not publish: an HTTP 400/413/422 steps down. */
+export const DLD_PAGE_SIZES = [1000, 500, 200, 100] as const;
+/** Stable paging key per dataset; dropped (with a log line) if the API refuses it on the first page. */
+export const DLD_TX_ORDER_BY = 'transaction_id';
+export const DLD_PROJECTS_ORDER_BY = 'project_id';
+/** Hard stops: never page forever. The transactions file had 1.83 million rows on 2026-11-26. */
+export const DLD_API_MAX_ROWS = 5_000_000;
+export const DLD_API_BUDGET_MS = 170 * 60_000;
+export const DLD_PAGE_TIMEOUT_MS = 120_000;
+/** Transient failures (network, HTTP 429 and 5xx) are retried after these waits. */
+export const DLD_RETRY_WAITS_MS = [5_000, 20_000, 60_000] as const;
+/** Every progress line is written for the first page, then every this many pages, then at the end. */
+export const DLD_LOG_EVERY_PAGES = 100;
 
-interface CsvPart { name: string; url: string; size: number }
+type Fetch = typeof fetch;
+export interface Ctx {
+  fetch: Fetch; log: (s: string) => void; now: () => Date; uuid: () => string;
+  /** The Data.Dubai API key (job "dld" only). Never logged, never written to the artifact. */
+  apiKey?: string;
+  sleep?: (ms: number) => Promise<void>;
+}
 
 export const dubaiDate = (d: Date) => new Date(d.getTime() + 4 * 3600_000).toISOString().slice(0, 10);
 const message = (e: unknown) => cleanError(e instanceof Error ? e.message : String(e));
+const NAME_RE = /^[A-Za-z0-9_]{1,64}$/;
+/** Field or key NAMES only (never values) for error messages. */
+const names = (ks: string[]) => ks.filter((k) => NAME_RE.test(k)).slice(0, 60).join(' ') || '(none)';
 
-/** Lists the CSV parts of a dataset. The file URLs are signed and short-lived: never logged, used immediately. */
-export async function listParts(ctx: Ctx, datasetId: number): Promise<CsvPart[]> {
-  const url = DLD_LIST_URL(datasetId);
-  const res = await ctx.fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(60_000) });
-  if (!res.ok) throw new Error(`dataset ${datasetId}: listing ${safeUrl(url)} returned HTTP ${res.status}`);
-  const body = (await res.json()) as { data?: { metadata?: { files?: { file_extension?: string; file_url?: string; file_name?: string; file_size?: number }[] }[] } };
-  const parts = (body.data?.metadata ?? []).flatMap((m) => m.files ?? [])
-    .filter((f) => String(f.file_extension ?? '').toLowerCase() === 'csv' && typeof f.file_url === 'string')
-    .map((f) => ({ name: String(f.file_name ?? ''), url: f.file_url!, size: Number(f.file_size ?? 0) }))
-    .sort((a, b) => a.name.localeCompare(b.name));
-  if (!parts.length) throw new Error(`dataset ${datasetId}: no CSV files listed`);
-  return parts;
+/** A 400-class answer that may mean "limit too large" or "unknown order_by column": the pager steps down. */
+export class DldBadRequest extends Error {}
+
+export function pageUrl(base: string, limit: number, offset: number, orderBy: string | null): string {
+  const q = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  if (orderBy) q.set('order_by', orderBy);
+  return `${base}?${q}`;
+}
+
+/** The F5 support ID (digits only) from a "Request Rejected" page, or ''. Nothing else of the body is kept. */
+export function f5SupportId(body: string): string {
+  const m = /support ID is:?\s*(?:<[^>]*>\s*)*(\d{6,30})/i.exec(body);
+  return m ? m[1]! : '';
+}
+
+/** The records array of an API answer: a top-level array, a known wrapper key, or the only array-valued key. */
+export function apiRecords(body: unknown, label: string): unknown[] {
+  if (Array.isArray(body)) return body;
+  if (!body || typeof body !== 'object') throw new Error(`${label}: unexpected API response (${typeof body})`);
+  const o = body as Record<string, unknown>;
+  if ('Exception' in o || 'exception' in o) throw new Error(`${label}: the API gateway answered with an error object (keys: ${names(Object.keys(o))})`);
+  for (const k of ['data', 'results', 'records', 'result', 'items', 'value', 'rows']) if (Array.isArray(o[k])) return o[k] as unknown[];
+  const arrays = Object.keys(o).filter((k) => Array.isArray(o[k]));
+  if (arrays.length === 1) return o[arrays[0]!] as unknown[];
+  throw new Error(`${label}: unexpected API response shape (keys: ${names(Object.keys(o))})`);
+}
+
+const sleepReal = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/**
+ * One API page. Classifies every failure with a message that holds host and path only (no query, no key, no body):
+ * an HTML answer (the data.dubai firewall), a rejected key (401/403), a bad request (DldBadRequest), anything else.
+ * Network errors, 429 and 5xx are retried with backoff.
+ */
+export async function fetchPage(ctx: Ctx, url: string, label: string): Promise<{ status: number; records: unknown[]; bytes: number }> {
+  const sleep = ctx.sleep ?? sleepReal;
+  for (let attempt = 0; ; attempt++) {
+    let res: Response;
+    let body: string;
+    try {
+      res = await ctx.fetch(url, { headers: { accept: 'application/json', 'x-gateway-apikey': ctx.apiKey ?? '' }, signal: AbortSignal.timeout(DLD_PAGE_TIMEOUT_MS) });
+      body = await res.text();
+    } catch (e) {
+      if (attempt < DLD_RETRY_WAITS_MS.length) {
+        ctx.log(`${label}: request failed (${e instanceof Error ? e.name : 'error'}), retry ${attempt + 1} of ${DLD_RETRY_WAITS_MS.length}`);
+        await sleep(DLD_RETRY_WAITS_MS[attempt]!);
+        continue;
+      }
+      throw new Error(`${label}: ${safeUrl(url)} request failed after ${attempt + 1} tries`);
+    }
+    const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+    if (ct.includes('html') || body.trimStart().startsWith('<')) {
+      const id = f5SupportId(body);
+      throw new Error(`${label}: ${safeUrl(url)} returned HTML, HTTP ${res.status} (likely blocked by the data.dubai firewall)${id ? `, support ID ${id}` : ''}`);
+    }
+    if (res.status === 401 || res.status === 403) throw new Error(`${label}: ${safeUrl(url)} rejected the API key (HTTP ${res.status}); check the ${DLD_API_KEY_ENV} secret`);
+    if (res.status === 400 || res.status === 413 || res.status === 422) throw new DldBadRequest(`${label}: ${safeUrl(url)} returned HTTP ${res.status}`);
+    if (res.status === 429 || res.status >= 500) {
+      if (attempt < DLD_RETRY_WAITS_MS.length) {
+        ctx.log(`${label}: HTTP ${res.status}, retry ${attempt + 1} of ${DLD_RETRY_WAITS_MS.length}`);
+        await sleep(DLD_RETRY_WAITS_MS[attempt]!);
+        continue;
+      }
+      throw new Error(`${label}: ${safeUrl(url)} returned HTTP ${res.status} after ${attempt + 1} tries`);
+    }
+    if (!res.ok) throw new Error(`${label}: ${safeUrl(url)} returned HTTP ${res.status}`);
+    let json: unknown;
+    try { json = JSON.parse(body); } catch { throw new Error(`${label}: ${safeUrl(url)} returned HTTP ${res.status} but not JSON`); }
+    return { status: res.status, records: apiRecords(json, label), bytes: body.length };
+  }
 }
 
 /**
- * Hosts a CSV part may be downloaded from (audit item 8). The listing (data.dubai) returns signed file URLs on its CDN;
- * confirmed from the dld job log of run #8 (2026-10-18): every part came from cdn.data.dubai.
+ * Pages through one dataset and passes the aggregators exactly what the CSV path did: one header record (the column
+ * names this sync reads), then one record per row with those columns in that order (null for a row that is not an
+ * object). Field names are matched case-insensitively against the first row; a missing required column stops the
+ * dataset with an error that lists the API's field NAMES. Paging ends on an empty page.
  */
-export const DLD_FILE_HOSTS = ['cdn.data.dubai'];
-/** One part may take at most 15 minutes and 2 GB (the largest part on 2026-10-18 was about 600 MB). */
-export const DLD_DOWNLOAD_TIMEOUT_MS = 15 * 60_000;
-export const DLD_DOWNLOAD_MAX_BYTES = 2 * 1024 ** 3;
-
-/** https and an allow-listed host, or an error that names the host only (never the signed query string). */
-export function assertDownloadUrl(url: string): void {
-  let u: URL;
-  try { u = new URL(url); } catch { throw new Error('download: unparseable file URL'); }
-  if (u.protocol !== 'https:') throw new Error(`download: ${safeUrl(url)} is not https`);
-  if (!DLD_FILE_HOSTS.includes(u.hostname)) throw new Error(`download: host ${u.hostname} is not allowed`);
-}
-
-/** Streams one CSV through the RFC 4180 parser; the file is never held in memory. */
-export async function streamRecords(ctx: Ctx, url: string, onRecord: (fields: string[] | null) => void, maxBytes = DLD_DOWNLOAD_MAX_BYTES): Promise<number> {
-  assertDownloadUrl(url);
-  const res = await ctx.fetch(url, { signal: AbortSignal.timeout(DLD_DOWNLOAD_TIMEOUT_MS) });
-  // A redirect must not leave the allow-list either (res.url is the final URL; empty for a constructed Response).
-  if (res.url) assertDownloadUrl(res.url);
-  if (!res.ok || !res.body) throw new Error(`download ${safeUrl(url)} returned HTTP ${res.status}`);
-  const declared = Number(res.headers.get('content-length') ?? '');
-  if (Number.isFinite(declared) && declared > maxBytes) throw new Error(`download ${safeUrl(url)}: ${declared} bytes is over the ${maxBytes} byte limit`);
-  const parser = new CsvParser(onRecord);
-  const decoder = new TextDecoder('utf-8');
+export async function pageDataset(
+  ctx: Ctx, base: string, label: string, orderBy: string, required: string[], optional: string[], onRecord: (fields: string[] | null) => void,
+): Promise<{ pages: number; rows: number; bytes: number }> {
+  if (!ctx.apiKey) throw new Error(`${label}: ${DLD_API_KEY_ENV} is not set (add it as a repository Actions secret)`);
+  const t0 = ctx.now().getTime();
+  const columns = [...required, ...optional];
+  let keyOf: Map<string, string> | null = null;
+  let sizeIdx = 0;
+  let order: string | null = orderBy;
+  let offset = 0;
+  let pages = 0;
   let bytes = 0;
-  for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-    bytes += chunk.byteLength;
-    if (bytes > maxBytes) throw new Error(`download ${safeUrl(url)}: over the ${maxBytes} byte limit, aborted`);
-    parser.feed(decoder.decode(chunk, { stream: true }));
+  let lastFirst = '';
+  for (;;) {
+    if (ctx.now().getTime() - t0 > DLD_API_BUDGET_MS) throw new Error(`${label}: over the ${DLD_API_BUDGET_MS / 60_000} minute budget after ${offset} rows`);
+    const limit = DLD_PAGE_SIZES[sizeIdx]!;
+    let page: Awaited<ReturnType<typeof fetchPage>>;
+    try {
+      page = await fetchPage(ctx, pageUrl(base, limit, offset, order), label);
+    } catch (e) {
+      if (!(e instanceof DldBadRequest) || pages > 0) throw e;
+      if (sizeIdx < DLD_PAGE_SIZES.length - 1) {
+        sizeIdx++;
+        ctx.log(`${e.message} at limit ${limit}; trying limit ${DLD_PAGE_SIZES[sizeIdx]}`);
+        continue;
+      }
+      if (order) {
+        ctx.log(`${e.message} with order_by ${order} at every page size; paging without order_by`);
+        order = null;
+        sizeIdx = 0;
+        continue;
+      }
+      throw e;
+    }
+    const recs = page.records;
+    bytes += page.bytes;
+    if (!keyOf) {
+      if (!recs.length) throw new Error(`${label}: the API returned no rows`);
+      const first = recs[0];
+      if (!first || typeof first !== 'object' || Array.isArray(first)) throw new Error(`${label}: API rows are not objects`);
+      const lower = new Map(Object.keys(first).map((k) => [k.toLowerCase(), k] as const));
+      const missing = required.filter((c) => !lower.has(c.toLowerCase()));
+      if (missing.length) throw new Error(`${label}: API rows lack column(s) ${missing.join(', ')}; the API sends: ${names(Object.keys(first))}`);
+      keyOf = new Map(columns.map((c) => [c, lower.get(c.toLowerCase()) ?? c] as const));
+      onRecord(columns);
+    }
+    if (!recs.length) break;
+    // An API that ignores offset would serve page one forever.
+    const fp = JSON.stringify(recs[0]);
+    if (pages > 0 && fp === lastFirst) throw new Error(`${label}: the API returned the same page twice (offset ignored?) at row ${offset}`);
+    lastFirst = fp;
+    for (const r of recs) {
+      if (!r || typeof r !== 'object' || Array.isArray(r)) { onRecord(null); continue; }
+      const o = r as Record<string, unknown>;
+      if (required.some((c) => o[keyOf!.get(c)!] === undefined)) { onRecord(null); continue; }
+      onRecord(columns.map((c) => {
+        const v = o[keyOf!.get(c)!];
+        return v === null || v === undefined ? '' : typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : '';
+      }));
+    }
+    pages++;
+    offset += recs.length;
+    if (pages === 1 || pages % DLD_LOG_EVERY_PAGES === 0) ctx.log(`${label}: page ${pages}, HTTP ${page.status}, ${recs.length} rows, ${offset} so far`);
+    if (offset > DLD_API_MAX_ROWS) throw new Error(`${label}: more than ${DLD_API_MAX_ROWS} rows, stopped`);
   }
-  parser.feed(decoder.decode());
-  parser.end();
-  return bytes;
-}
-
-/** Every part is listed again right before it is fetched, because each signed URL is valid for 600 seconds. */
-async function eachPart(ctx: Ctx, datasetId: number, onRecord: (fields: string[] | null) => void): Promise<{ parts: number; bytes: number }> {
-  const first = await listParts(ctx, datasetId);
-  let bytes = 0;
-  for (let i = 0; i < first.length; i++) {
-    const fresh = i === 0 ? first : await listParts(ctx, datasetId);
-    const part = fresh.find((p) => p.name === first[i]!.name) ?? fresh[i];
-    if (!part) throw new Error(`dataset ${datasetId}: part ${i + 1} disappeared between listings`);
-    ctx.log(`dataset ${datasetId}: part ${i + 1}/${first.length} ${part.name} from ${safeUrl(part.url)}`);
-    bytes += await streamRecords(ctx, part.url, onRecord);
-  }
-  return { parts: first.length, bytes };
+  ctx.log(`${label}: done, HTTP 200, ${offset} rows in ${pages} pages`);
+  return { pages, rows: offset, bytes };
 }
 
 // ---- job "dld" ------------------------------------------------------------------------------------------------------
@@ -105,10 +214,13 @@ export async function runDld(ctx: Ctx) {
   const today = dubaiDate(now);
   const summary: Record<string, string | number> = { today };
 
-  const tx = new DldTxAggregator(today);
+  // The API path sends only the named columns, so the 47-column width check of the CSV file does not apply.
+  const tx = new DldTxAggregator(today, null);
   let txPart: Parameters<typeof buildArtifact>[0]['tx'];
   try {
-    const { parts, bytes } = await eachPart(ctx, DLD_TX_DATASET, (r) => tx.record(r));
+    const { pages, bytes } = await pageDataset(ctx, DLD_TX_API, `dataset ${DLD_TX_DATASET}`, DLD_TX_ORDER_BY, Object.values(DLD_TX_COLUMNS), [], (r) => tx.record(r));
+    const parts = 1; // one source (the API); the artifact field keeps its old meaning of "files read"
+    summary.transactions_pages = pages;
     summary.transactions_download_mb = Math.round(bytes / 1e6);
     const problem = badRowsProblem('dld_transactions', tx.rowsTotal, tx.rowsBad);
     txPart = problem
@@ -122,7 +234,8 @@ export async function runDld(ctx: Ctx) {
   const pa = new DldProjectsAggregator(today);
   let projPart: Parameters<typeof buildArtifact>[0]['projects'];
   try {
-    const { bytes } = await eachPart(ctx, DLD_PROJECTS_DATASET, (r) => pa.record(r));
+    const { pages, bytes } = await pageDataset(ctx, DLD_PROJECTS_API, `dataset ${DLD_PROJECTS_DATASET}`, DLD_PROJECTS_ORDER_BY, Object.values(DLD_PROJECT_COLUMNS), [DLD_PROJECT_LOADED], (r) => pa.record(r));
+    summary.projects_pages = pages;
     summary.projects_download_mb = Math.round((bytes / 1e6) * 10) / 10;
     const problem = badRowsProblem('dld_projects', pa.rowsTotal, pa.rowsBad);
     projPart = problem ? { ok: false, columns: pa.header ?? [], error: problem } : { ok: true, rowsTotal: pa.rowsTotal, rowsBad: pa.rowsBad, columns: pa.header ?? [], stats: pa.stats() };
@@ -136,7 +249,9 @@ export async function runDld(ctx: Ctx) {
   summary.projects_columns = cols.join(', ') || 'n/a';
   summary.seconds = Math.round((ctx.now().getTime() - t0) / 1000);
   summary.errors = [txPart.ok ? '' : txPart.error, projPart.ok ? '' : projPart.error].filter(Boolean).join(' | ') || 'none';
-  return { artifact: buildArtifact({ today, now, tx: txPart, projects: projPart }), summary };
+  // Every dataset failed: the job exits non-zero so it shows red on the PC (apply records it as a failure).
+  const allFailed = !txPart.ok && !projPart.ok;
+  return { artifact: buildArtifact({ today, now, tx: txPart, projects: projPart }), summary, allFailed };
 }
 
 // ---- job "apply" ----------------------------------------------------------------------------------------------------
@@ -205,9 +320,13 @@ async function main(): Promise<number> {
   const mode = process.argv[2];
   const ctx: Ctx = { fetch, log: (s) => console.log(s), now: () => new Date(), uuid: () => crypto.randomUUID() };
   if (mode === 'dld') {
-    const { artifact, summary } = await runDld(ctx);
+    const { artifact, summary, allFailed } = await runDld({ ...ctx, apiKey: process.env[DLD_API_KEY_ENV] ?? '' });
     writeFileSync(arg('--out'), JSON.stringify(artifact));
     report('market-data-sync: DLD (UAE runner)', summary);
+    if (allFailed) {
+      console.error(`market-data-sync: every DLD dataset failed: ${String(summary.errors).slice(0, 500)}`);
+      return 1;
+    }
     return 0;
   }
   if (mode === 'apply') {

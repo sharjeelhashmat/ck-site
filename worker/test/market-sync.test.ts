@@ -11,7 +11,7 @@ import { buildArtifact, validateArtifact } from '../scripts/market-sync/artifact
 import { badRowsProblem, CsvParser, DLD_TX_COLUMNS, DldProjectsAggregator, DldTxAggregator, isoDate, parseAdrec, parseCsv, safeUrl } from '../scripts/market-sync/dld';
 import { buildSql, cacheRows, checkSql } from '../scripts/market-sync/sql';
 import { priorPeriod, ytdPeriod } from '../src/market-core';
-import { assertDownloadUrl, DLD_DOWNLOAD_TIMEOUT_MS, readDld, runApply, runDld, streamRecords, type Ctx } from '../scripts/market-sync/sync';
+import { apiRecords, DLD_PAGE_SIZES, DLD_PROJECTS_API, DLD_RETRY_WAITS_MS, DLD_TX_API, f5SupportId, fetchPage, pageDataset, pageUrl, readDld, runApply, runDld, type Ctx } from '../scripts/market-sync/sync';
 import { csvLine, fixtureLines, HEADER, row } from './market-fixture';
 
 const TODAY = '2026-10-16';
@@ -456,37 +456,54 @@ describe('ADREC parsing and logging', () => {
     expect(() => parseAdrec([{ transactionValueYtdAed: 0 }], 2026)).toThrow(/transactionValueYtdAed/);
   });
 
-  it('dld job logs host and path only: no signed URL, query string or secret in logs, summary or artifact', async () => {
-    const SIGNED = 'https://cdn.data.dubai/files/part-1.csv?X-Amz-Signature=SIGNATURE-SECRET&X-Amz-Credential=CRED-SECRET';
+  it('dld job: API key only in the x-gateway-apikey header; logs host, path, status and counts only', async () => {
+    const KEY = 'API-KEY-SECRET';
     process.env.CLOUDFLARE_API_TOKEN = 'TOKEN-SECRET';
     const logs: string[] = [];
-    const listing = (name: string) => new Response(JSON.stringify({ data: { metadata: [{ files: [{ file_extension: 'csv', file_name: name, file_size: 1e6, file_url: SIGNED }] }] } }));
-    let projects = false;
-    const fake: typeof fetch = async (input) => {
+    const urls: string[] = [];
+    const keys = new Set<string>();
+    const txRows = toObjects(fixtureLines());
+    const projRows = toObjects([csvLine(PROJECT_HEADER), PROJECT_LINE]);
+    const fake: typeof fetch = async (input, init) => {
       const u = String(input);
-      if (u.includes('datasetId=470061')) return listing('tx-1.csv');
-      if (u.includes('datasetId=467654')) { projects = true; return listing('projects.csv'); }
-      if (u.startsWith('https://cdn.data.dubai/')) {
-        return projects ? new Response(`${csvLine(PROJECT_HEADER)}\r\n${PROJECT_LINE}\r\n`) : new Response(fixtureLines().join('\r\n'));
-      }
+      urls.push(u);
+      keys.add(String((init?.headers as Record<string, string>)['x-gateway-apikey']));
+      if (u.startsWith(`${DLD_TX_API}?`)) return servePage(txRows, u);
+      if (u.startsWith(`${DLD_PROJECTS_API}?`)) return servePage(projRows, u);
       return new Response('{}', { status: 500 });
     };
-    const ctx: Ctx = { fetch: fake, log: (s) => logs.push(s), now: () => NOW, uuid };
-    const { artifact, summary } = await runDld(ctx);
+    const ctx: Ctx = { fetch: fake, log: (s) => logs.push(s), now: () => NOW, uuid, apiKey: KEY, sleep: async () => {} };
+    const { artifact, summary, allFailed } = await runDld(ctx);
     const all = [...logs, JSON.stringify(summary), JSON.stringify(artifact)].join('\n');
-    expect(logs.some((l) => l.includes('cdn.data.dubai/files/part-1.csv'))).toBe(true);
-    for (const secret of ['SIGNATURE-SECRET', 'CRED-SECRET', 'TOKEN-SECRET', 'X-Amz']) expect(all).not.toContain(secret);
+    expect(allFailed).toBe(false);
+    expect([...keys]).toEqual([KEY]);
+    for (const secret of [KEY, 'TOKEN-SECRET']) expect(all).not.toContain(secret);
     expect(logs.join('\n')).not.toContain('?');
+    expect(urls.every((u) => !u.includes(KEY))).toBe(true);
+    expect(logs).toContain(`dataset 470061: done, HTTP 200, ${fixtureLines().length - 1} rows in 1 pages`);
     expect(summary.rows_total).toBe(fixtureLines().length - 1);
     expect(summary.projects_rows).toBe(1);
     expect(summary.projects_rows_bad).toBe(0);
     expect(summary.errors).toBe('none');
     const v = validateArtifact(JSON.parse(JSON.stringify(artifact)), TODAY);
     expect(v.errors).toEqual([]);
-    // Dated by the file's load_timestamp (15 Jun), not the run date, all the way into the validated artifact.
+    // Same aggregates as the CSV path on the same rows.
+    expect(v.tx!.areaMonths).toEqual(aggregate().areaMonths());
+    expect(v.tx!.monthTotals).toEqual(aggregate().monthTotals());
+    // Dated by load_timestamp (15 Jun), not the run date, all the way into the validated artifact.
     expect(v.projects!.as_of).toBe('2026-06-15');
-    expect(safeUrl(SIGNED)).toBe('cdn.data.dubai/files/part-1.csv');
     delete process.env.CLOUDFLARE_API_TOKEN;
+  });
+
+  it('dld job: every dataset failing (no key, or HTML from the firewall) sets allFailed', async () => {
+    const html: typeof fetch = async () => new Response('<html><head><title>Request Rejected</title></head><body>Your support ID is: 1234567890123456789</body></html>', { headers: { 'content-type': 'text/html' } });
+    const r = await runDld({ fetch: html, log: () => {}, now: () => NOW, uuid, apiKey: 'K', sleep: async () => {} });
+    expect(r.allFailed).toBe(true);
+    expect(r.summary.errors).toMatch(/returned HTML, HTTP 200 \(likely blocked by the data\.dubai firewall\), support ID 1234567890123456789/);
+    expect(r.summary.errors).not.toMatch(/Request Rejected|<html/);
+    const noKey = await runDld({ fetch: html, log: () => {}, now: () => NOW, uuid, apiKey: '', sleep: async () => {} });
+    expect(noKey.allFailed).toBe(true);
+    expect(noKey.summary.errors).toMatch(/DATA_DUBAI_TOKEN is not set/);
   });
 });
 
@@ -579,36 +596,121 @@ describe('market_cache in the sync import (B1)', () => {
   });
 });
 
-describe('DLD download guard (audit item 8)', () => {
-  const ctxWith = (fetchImpl: typeof fetch): Ctx => ({ fetch: fetchImpl, log: () => {}, now: () => NOW, uuid });
+describe('Data.Dubai API pager', () => {
+  const ctxWith = (fetchImpl: typeof fetch, log: string[] = []): Ctx => ({ fetch: fetchImpl, log: (l) => log.push(l), now: () => NOW, uuid, apiKey: 'K', sleep: async () => {} });
+  const COLS = ['a_col', 'b_col'];
 
-  it('https and the allow-listed CDN host only; the error names the host, never the signed query', () => {
-    expect(() => assertDownloadUrl('https://cdn.data.dubai/files/a.csv?X-Amz-Signature=S')).not.toThrow();
-    expect(() => assertDownloadUrl('http://cdn.data.dubai/files/a.csv')).toThrow(/not https/);
-    expect(() => assertDownloadUrl('https://evil.example/files/a.csv?X-Amz-Signature=S')).toThrow(/host evil\.example is not allowed/);
-    expect(() => assertDownloadUrl('https://cdn.data.dubai.evil.example/a.csv')).toThrow(/not allowed/);
-    try { assertDownloadUrl('https://evil.example/a.csv?X-Amz-Signature=SECRET'); } catch (e) { expect(String(e)).not.toContain('SECRET'); }
+  it('builds limit/offset/order_by URLs', () => {
+    expect(pageUrl(DLD_TX_API, 1000, 2000, 'transaction_id')).toBe(`${DLD_TX_API}?limit=1000&offset=2000&order_by=transaction_id`);
+    expect(pageUrl(DLD_TX_API, 100, 0, null)).toBe(`${DLD_TX_API}?limit=100&offset=0`);
+    expect(DLD_PAGE_SIZES[0]).toBe(1000);
   });
 
-  it('a disallowed host is refused before any request; a redirect off the allow-list is refused too', async () => {
+  it('pages until an empty page, header first, columns matched case-insensitively, null/number values as text', async () => {
+    const rows = Array.from({ length: 2345 }, (_, i) => ({ A_COL: i, b_col: i % 2 ? null : `v${i}`, other: 'x' }));
+    const out: (string[] | null)[] = [];
+    const log: string[] = [];
+    const r = await pageDataset(ctxWith(async (u) => servePage(rows, String(u)), log), DLD_TX_API, 'tx', 'id', COLS, [], (f) => out.push(f));
+    expect(r).toMatchObject({ pages: 3, rows: 2345 });
+    expect(out[0]).toEqual(COLS);
+    expect(out[1]).toEqual(['0', 'v0']);
+    expect(out[2]).toEqual(['1', '']);
+    expect(out).toHaveLength(2346);
+    expect(log.at(-1)).toBe('tx: done, HTTP 200, 2345 rows in 3 pages');
+  });
+
+  it('a server that caps limit silently still pages by the rows it returned', async () => {
+    const rows = Array.from({ length: 250 }, (_, i) => ({ a_col: i, b_col: 1 }));
+    const capped: typeof fetch = async (u) => servePage(rows, String(u), 100);
+    let n = 0;
+    const r = await pageDataset(ctxWith(capped), DLD_TX_API, 'tx', 'id', COLS, [], () => { n++; });
+    expect(r.rows).toBe(250);
+    expect(n).toBe(251);
+  });
+
+  it('steps the page size down on HTTP 400, then drops order_by; never on a later page', async () => {
+    const rows = [{ a_col: 1, b_col: 2 }];
+    const seen: string[] = [];
+    const picky: typeof fetch = async (u) => {
+      const url = new URL(String(u));
+      seen.push(`${url.searchParams.get('limit')}/${url.searchParams.get('order_by') ?? '-'}`);
+      if (url.searchParams.get('order_by')) return new Response('{"error":"bad"}', { status: 400, headers: { 'content-type': 'application/json' } });
+      return servePage(rows, String(u));
+    };
+    const log: string[] = [];
+    const r = await pageDataset(ctxWith(picky, log), DLD_TX_API, 'tx', 'id', COLS, [], () => {});
+    expect(r.rows).toBe(1);
+    expect(seen.slice(0, 5)).toEqual(['1000/id', '500/id', '200/id', '100/id', '1000/-']);
+    expect(log.some((l) => l.includes('paging without order_by'))).toBe(true);
+    const later: typeof fetch = async (u) => (new URL(String(u)).searchParams.get('offset') === '0' ? servePage([{ a_col: 1, b_col: 1 }], String(u)) : new Response('{}', { status: 400, headers: { 'content-type': 'application/json' } }));
+    await expect(pageDataset(ctxWith(later), DLD_TX_API, 'tx', 'id', COLS, [], () => {})).rejects.toThrow(/HTTP 400/);
+  });
+
+  it('HTML (the F5 firewall page) is an error with the support ID only, never the body or query', async () => {
+    const f5 = '<html><head><title>Request Rejected</title></head><body>The requested URL was rejected.<br><br>Your support ID is: 9876543210987654321<br></body></html>';
+    expect(f5SupportId(f5)).toBe('9876543210987654321');
+    expect(f5SupportId('<html>nothing</html>')).toBe('');
+    // HTTP 200 + text/html, as data.dubai answered on 2026-12-08; and HTML served as JSON.
+    for (const headers of [{ 'content-type': 'text/html; charset=utf-8' }, { 'content-type': 'application/json' }]) {
+      const err = await fetchPage(ctxWith(async () => new Response(f5, { headers })), `${DLD_TX_API}?limit=1&offset=0`, 'dataset 470061').catch((e: Error) => e.message);
+      expect(err).toBe('dataset 470061: apis.data.dubai/open/dld/dld_transactions-open-api returned HTML, HTTP 200 (likely blocked by the data.dubai firewall), support ID 9876543210987654321');
+    }
+  });
+
+  it('401/403 name the secret; the real unauthorised answer shape (8 Dec 2026) is recognised', async () => {
+    const unauth = '{"Exception":"API Gateway encountered an error. Error Message:  Unauthorized application request. Request Details: Service"}';
+    const err = await fetchPage(ctxWith(async () => new Response(unauth, { status: 401, headers: { 'content-type': 'application/json' } })), `${DLD_TX_API}?limit=1`, 'tx').catch((e: Error) => e.message);
+    expect(err).toBe('tx: apis.data.dubai/open/dld/dld_transactions-open-api rejected the API key (HTTP 401); check the DATA_DUBAI_TOKEN secret');
+    expect(() => apiRecords(JSON.parse(unauth), 'tx')).toThrow(/gateway answered with an error object \(keys: Exception\)/);
+  });
+
+  it('retries network errors, 429 and 5xx with backoff, then gives up', async () => {
     let calls = 0;
-    await expect(streamRecords(ctxWith(async () => { calls++; return new Response('a\n'); }), 'https://evil.example/a.csv', () => {})).rejects.toThrow(/not allowed/);
-    expect(calls).toBe(0);
-    const redirected = async () => { const r = new Response('a\n'); Object.defineProperty(r, 'url', { value: 'https://evil.example/a.csv' }); return r; };
-    await expect(streamRecords(ctxWith(redirected), 'https://cdn.data.dubai/a.csv', () => {})).rejects.toThrow(/host evil\.example/);
+    const flaky: typeof fetch = async (u) => { calls++; if (calls === 1) throw new TypeError('fetch failed'); if (calls === 2) return new Response('', { status: 503 }); return servePage([{ a_col: 1, b_col: 1 }], String(u)); };
+    const waits: number[] = [];
+    const ctx = { ...ctxWith(flaky), sleep: async (ms: number) => { waits.push(ms); } };
+    expect((await fetchPage(ctx, `${DLD_TX_API}?limit=1&offset=0`, 'tx')).records).toHaveLength(1);
+    expect(waits).toEqual([DLD_RETRY_WAITS_MS[0], DLD_RETRY_WAITS_MS[1]]);
+    const down: typeof fetch = async () => new Response('', { status: 502 });
+    await expect(fetchPage({ ...ctxWith(down) }, `${DLD_TX_API}?limit=1`, 'tx')).rejects.toThrow(/HTTP 502 after 4 tries/);
   });
 
-  it('passes a 15-minute timeout signal and aborts above the byte limit (declared or streamed)', async () => {
-    let signal: AbortSignal | undefined;
-    const ok = async (_u: unknown, init?: RequestInit) => { signal = init?.signal ?? undefined; return new Response('h\n1\n'); };
-    const rows: unknown[] = [];
-    await streamRecords(ctxWith(ok as typeof fetch), 'https://cdn.data.dubai/a.csv', (r) => rows.push(r));
-    expect(signal).toBeInstanceOf(AbortSignal);
-    expect(DLD_DOWNLOAD_TIMEOUT_MS).toBe(15 * 60_000);
-    expect(rows).toHaveLength(2);
-    const declared = async () => new Response('x', { headers: { 'content-length': '100' } });
-    await expect(streamRecords(ctxWith(declared), 'https://cdn.data.dubai/a.csv', () => {}, 10)).rejects.toThrow(/over the 10 byte limit/);
-    const streamed = async () => new Response(new ReadableStream({ start(c) { for (let i = 0; i < 4; i++) c.enqueue(new TextEncoder().encode('abcd\n')); c.close(); } }));
-    await expect(streamRecords(ctxWith(streamed), 'https://cdn.data.dubai/a.csv', () => {}, 10)).rejects.toThrow(/aborted/);
+  it('response shapes: top-level array, wrapper keys, or a clear error listing key names only', () => {
+    expect(apiRecords([{ a: 1 }], 't')).toHaveLength(1);
+    expect(apiRecords({ results: [{ a: 1 }, { a: 2 }], total: 2 }, 't')).toHaveLength(2);
+    expect(apiRecords({ meta: {}, payload: [1] }, 't')).toEqual([1]);
+    expect(() => apiRecords({ a: 1, b: 'secret value' }, 't')).toThrow(/keys: a b\)/);
+  });
+
+  it('missing required columns stop the dataset and list the API field names; an ignored offset is caught', async () => {
+    const wrong = [{ AreaName: 'x', Value: 1 }];
+    await expect(pageDataset(ctxWith(async (u) => servePage(wrong, String(u))), DLD_TX_API, 'tx', 'id', COLS, [], () => {}))
+      .rejects.toThrow('tx: API rows lack column(s) a_col, b_col; the API sends: AreaName Value');
+    const same: typeof fetch = async () => new Response(JSON.stringify([{ a_col: 1, b_col: 1 }]), { headers: { 'content-type': 'application/json' } });
+    await expect(pageDataset(ctxWith(same), DLD_TX_API, 'tx', 'id', COLS, [], () => {})).rejects.toThrow(/same page twice/);
+  });
+
+  it('no key: fails before any request', async () => {
+    let calls = 0;
+    await expect(pageDataset({ ...ctxWith(async () => { calls++; return new Response('[]'); }), apiKey: '' }, DLD_TX_API, 'tx', 'id', COLS, [], () => {})).rejects.toThrow(/DATA_DUBAI_TOKEN is not set/);
+    expect(calls).toBe(0);
+  });
+
+  it('epoch-millisecond dates are read too', () => {
+    expect(isoDate('1767225600000')).toBe('2026-01-01');
   });
 });
+
+/** CSV lines (header first) as API-style JSON objects keyed by column name. */
+function toObjects(lines: string[]): Record<string, string>[] {
+  const [h, ...rows] = parseCsv(lines.join('\n')) as string[][];
+  return rows.map((r) => Object.fromEntries(h!.map((k, i) => [k, r[i]!])));
+}
+
+/** Serves rows by the URL's limit/offset, as a JSON array (optionally capping the page size like a strict server). */
+function servePage(rows: unknown[], url: string, cap = Infinity): Response {
+  const q = new URL(url).searchParams;
+  const limit = Math.min(Number(q.get('limit')), cap);
+  const offset = Number(q.get('offset'));
+  return new Response(JSON.stringify(rows.slice(offset, offset + limit)), { headers: { 'content-type': 'application/json' } });
+}
