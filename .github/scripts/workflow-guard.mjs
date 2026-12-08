@@ -18,6 +18,13 @@
 // read-only permissions and one output (started, set by a fixed first step before checkout); "apply" may use
 // "<ref guard> && always() && <gate open>" (R4, R12).
 //
+// Data.Dubai API key (owner EXECUTE token sync 2026-12-08, "allow this one key only" 2026-12-08): the public DLD file
+// listing is blocked by data.dubai, so dld reads Data.Dubai's documented Data API with the owner's API key. The UAE job may
+// reference exactly one secret, ${{ secrets.DATA_DUBAI_TOKEN }}, exactly once: as the value of env DATA_DUBAI_TOKEN (its
+// only env key) on the one step whose run: is exactly "node scripts/market-sync/sync.ts dld --out market-dld.json". Any
+// other secret, a second reference, or the key anywhere else in the job (job env, another step, with:, if:) still fails
+// R12, and the UAE job still may not use an environment (R12); R4 does not ask for one for this key alone.
+//
 // Market data snapshot (owner EXECUTE 2026-11-19, "two PRs, guard first" 2026-11-20): market-data-sync.yml may also have a
 // fourth job, "snapshot", the only job anywhere allowed a write permission (R5). It copies the Worker's public read-only
 // /market answers to JSON files on the market-data branch, so tools that cannot reach the Worker can read them from
@@ -158,6 +165,28 @@ const GATE_OPEN = "needs.gate.outputs.run == 'true'";
 // "started and failed" with it). Pinned so the PC cannot hand apply anything else through job outputs.
 const UAE_MARKER = { id: 'started', 'working-directory': '.', run: 'echo started=true>>"%GITHUB_OUTPUT%"' };
 const UAE_OUTPUTS = { started: '${{ steps.started.outputs.started }}' };
+// The one secret the UAE job may hold (see the header): its env name, its exact value and the one step it may reach.
+const UAE_KEY_ENV = 'DATA_DUBAI_TOKEN';
+const UAE_KEY_VALUE = '${{ secrets.DATA_DUBAI_TOKEN }}';
+const UAE_KEY_RUN = 'node scripts/market-sync/sync.ts dld --out market-dld.json';
+
+/**
+ * The UAE job without its one allowed key reference, or null when the key is placed anywhere but the allowed spot. A step
+ * qualifies only when its env is exactly {DATA_DUBAI_TOKEN: <the secret>} and its run is exactly UAE_KEY_RUN; at most
+ * one step may qualify. The caller then requires that nothing in what is left references a secret.
+ */
+function uaeJobWithoutKey(job) {
+  if (!isObj(job) || !Array.isArray(job.steps)) return job;
+  const hits = job.steps.map((st, i) => (isObj(st) && isObj(st.env) && same(Object.keys(st.env), [UAE_KEY_ENV]) && String(st.env[UAE_KEY_ENV]).trim() === UAE_KEY_VALUE && st.run === UAE_KEY_RUN ? i : -1)).filter((i) => i >= 0);
+  if (hits.length > 1) return null;
+  if (!hits.length) return job;
+  const steps = job.steps.map((st, i) => {
+    if (i !== hits[0]) return st;
+    const { env: _env, ...rest } = st;
+    return rest;
+  });
+  return { ...job, steps };
+}
 
 const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 const stemOf = (name) => name.replace(/\.ya?ml$/i, '').toLowerCase();
@@ -393,8 +422,10 @@ export function analyse(fileName, src) {
     if (stem === UPTIME && containsSecret(job)) add('R3', id, 'uptime.yml must not reference secrets', J());
     if (stem === UPTIME && 'environment' in job) add('R3', id, 'uptime.yml must not use an environment', J('environment'));
 
-    // R4
-    const hasSecret = containsSecret(job);
+    // R4 (the UAE job's one allowed key alone does not make it a secret-bearing job; R12 checks where that key sits)
+    const isUaeJob = stem === MARKET_SYNC && id === UAE_JOB;
+    const uaeRest = isUaeJob ? uaeJobWithoutKey(job) : job;
+    const hasSecret = uaeRest === null || containsSecret(uaeRest);
     if (hasSecret || 'environment' in job) {
       const env = job.environment;
       const envName = typeof env === 'string' ? env : isObj(env) && Object.keys(env).every((k) => k === 'name' || k === 'url') ? env.name : undefined;
@@ -452,7 +483,8 @@ export function analyse(fileName, src) {
     if (selfHosted && !uaeJob) add('R12', id, `self-hosted runners (any label that is not GitHub-hosted: ${JSON.stringify(labels)}) are allowed only for job dld in market-data-sync.yml`, J('runs-on'));
     if (uaeJob) {
       if (!same(labels, UAE_LABELS)) add('R12', id, `runs-on must be exactly [${UAE_LABELS.join(', ')}] (found ${JSON.stringify(ro ?? null)})`, J('runs-on'));
-      if (containsSecret(job)) add('R12', id, 'the UAE job must not reference secrets', J());
+      if (uaeRest === null) add('R12', id, `the UAE job may reference ${UAE_KEY_VALUE} on one step only`, J('steps'));
+      else if (containsSecret(uaeRest)) add('R12', id, `the UAE job must not reference secrets, except ${UAE_KEY_VALUE} as the only env of the step that runs exactly "${UAE_KEY_RUN}"`, J());
       if ('environment' in job) add('R12', id, 'the UAE job must not use an environment', J('environment'));
       if (!same(job.permissions, { contents: 'read' })) add('R12', id, 'the UAE job must declare permissions: {contents: read}', J('permissions'));
       if (typeof job.if !== 'string' || unwrapExpr(job.if) !== `${GUARD} && ${GATE_OPEN}`) add('R12', id, `the UAE job if must be exactly: ${GUARD} && ${GATE_OPEN}`, J('if'));
