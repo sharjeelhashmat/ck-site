@@ -14,7 +14,7 @@
 // file: the data, or a failure record (Dubai then keeps its last good data). Logs show host and path only.
 import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { buildArtifact, cleanError, MAX_ARTIFACT_BYTES, validateArtifact, type ValidDld } from './artifact.ts';
-import { badRowsProblem, DLD_PROJECT_COLUMNS, DLD_PROJECT_LOADED, DLD_TX_COLUMNS, DldProjectsAggregator, DldTxAggregator, parseAdrec, safeUrl, type AdrecYtd } from './dld.ts';
+import { badRowsProblem, DLD_PROJECT_COLUMNS, DLD_PROJECT_LOADED, DLD_SINCE, DLD_TX_COLUMNS, DldProjectsAggregator, DldTxAggregator, isoDate, parseAdrec, safeUrl, type AdrecYtd } from './dld.ts';
 import { buildSql, checkSql } from './sql.ts';
 
 /**
@@ -40,7 +40,7 @@ export const DLD_PROJECTS_ORDER_BY = 'project_id';
 export const DLD_API_MAX_ROWS = 5_000_000;
 export const DLD_API_BUDGET_MS = 170 * 60_000;
 export const DLD_PAGE_TIMEOUT_MS = 120_000;
-/** Transient failures (network, HTTP 429 and 5xx) are retried after these waits. */
+/** Transient failures (network, HTTP 408, 429 and 5xx) are retried after these waits. */
 export const DLD_RETRY_WAITS_MS = [5_000, 20_000, 60_000] as const;
 /** Every progress line is written for the first page, then every this many pages, then at the end. */
 export const DLD_LOG_EVERY_PAGES = 100;
@@ -62,10 +62,12 @@ const names = (ks: string[]) => ks.filter((k) => NAME_RE.test(k)).slice(0, 60).j
 /** A 400-class answer that may mean "limit too large" or "unknown order_by column": the pager steps down. */
 export class DldBadRequest extends Error {}
 
-export function pageUrl(base: string, limit: number, offset: number, orderBy: string | null): string {
+export function pageUrl(base: string, limit: number, offset: number, orderBy: string | null, filter?: string): string {
   const q = new URLSearchParams({ limit: String(limit), offset: String(offset) });
   if (orderBy) q.set('order_by', orderBy);
-  return `${base}?${q}`;
+  // The documented filter form: filter=area_id=238%20AND%20... (spaces as %20, "=" left as is).
+  const f = filter ? `&filter=${encodeURIComponent(filter).replace(/%3D/g, '=')}` : '';
+  return `${base}?${q}${f}`;
 }
 
 /** The F5 support ID (digits only) from a "Request Rejected" page, or ''. Nothing else of the body is kept. */
@@ -116,7 +118,7 @@ export async function fetchPage(ctx: Ctx, url: string, label: string): Promise<{
     }
     if (res.status === 401 || res.status === 403) throw new Error(`${label}: ${safeUrl(url)} rejected the API key (HTTP ${res.status}); check the ${DLD_API_KEY_ENV} secret`);
     if (res.status === 400 || res.status === 413 || res.status === 422) throw new DldBadRequest(`${label}: ${safeUrl(url)} returned HTTP ${res.status}`);
-    if (res.status === 429 || res.status >= 500) {
+    if (res.status === 408 || res.status === 429 || res.status >= 500) {
       if (attempt < DLD_RETRY_WAITS_MS.length) {
         ctx.log(`${label}: HTTP ${res.status}, retry ${attempt + 1} of ${DLD_RETRY_WAITS_MS.length}`);
         await sleep(DLD_RETRY_WAITS_MS[attempt]!);
@@ -206,6 +208,147 @@ export async function pageDataset(
   return { pages, rows: offset, bytes };
 }
 
+/**
+ * Transactions, read by date window (2026-12-08 run 48073148592: plain offset paging took about 9 s per 1,000 rows and
+ * timed out with HTTP 408 at row 28,000, so 1.8 million rows cannot be paged in time). Only rows from DLD_SINCE are read:
+ * the site's aggregates use nothing older. Each window is one day, so offsets stay small.
+ *
+ * The Data API documents filter=<column>=<value> AND/OR ... but not how dates compare, so the form is found on the first
+ * run: each candidate is tried on one week of a past year, and a form is used only when it answers HTTP 200 with rows
+ * that all fall inside that week. No form working is an error that names the forms tried (with their HTTP status only).
+ */
+export const DLD_TX_DATE_COLUMN = 'instance_date';
+export const DLD_TX_PROBE_WEEK = ['2025-03-02', '2025-03-09'] as const; // Sunday to Sunday, a busy week
+export const DLD_DAY_CONCURRENCY = 3;
+export const DLD_DATE_FILTERS: ((col: string, from: string, to: string) => string)[] = [
+  (c, f, t) => `${c}>='${f}' AND ${c}<'${t}'`,
+  (c, f, t) => `${c}>='${f} 00:00:00' AND ${c}<'${t} 00:00:00'`,
+  (c, f, t) => `${c}>=${f} AND ${c}<${t}`,
+  (c, f, t) => `${c} BETWEEN '${f}' AND '${dayBefore(t)} 23:59:59'`,
+];
+
+export function dayBefore(d: string): string {
+  const x = new Date(`${d}T00:00:00Z`);
+  x.setUTCDate(x.getUTCDate() - 1);
+  return x.toISOString().slice(0, 10);
+}
+export function dayAfter(d: string): string {
+  const x = new Date(`${d}T00:00:00Z`);
+  x.setUTCDate(x.getUTCDate() + 1);
+  return x.toISOString().slice(0, 10);
+}
+
+const fieldOf = (row: unknown, col: string): unknown => {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return undefined;
+  const o = row as Record<string, unknown>;
+  const k = Object.keys(o).find((x) => x.toLowerCase() === col.toLowerCase());
+  return k === undefined ? undefined : o[k];
+};
+
+/** Index into DLD_DATE_FILTERS of the first form the API honours. */
+export async function findDateFilter(ctx: Ctx, base: string, label: string, col: string, isoDateOf: (v: string) => string | null): Promise<number> {
+  const [from, to] = DLD_TX_PROBE_WEEK;
+  const tried: string[] = [];
+  for (let i = 0; i < DLD_DATE_FILTERS.length; i++) {
+    const url = pageUrl(base, 50, 0, null, DLD_DATE_FILTERS[i]!(col, from, to));
+    try {
+      const { records } = await fetchPage(ctx, url, label);
+      const dates = records.map((r) => isoDateOf(String(fieldOf(r, col) ?? '')));
+      const inside = dates.length > 0 && dates.every((d) => d !== null && d >= from && d < to);
+      tried.push(`form ${i + 1}: HTTP 200, ${records.length} rows, ${inside ? 'all in the week' : 'not all in the week'}`);
+      if (inside) {
+        ctx.log(`${label}: date filter form ${i + 1} works (${records.length} rows in the probe week)`);
+        return i;
+      }
+    } catch (e) {
+      if (!(e instanceof DldBadRequest)) throw e;
+      tried.push(`form ${i + 1}: ${e.message.replace(/^.*returned /, '')}`);
+    }
+  }
+  throw new Error(`${label}: no date filter form works (${tried.join('; ')})`);
+}
+
+/**
+ * Pages each day from `since` to `until` (inclusive) with the filter form found by findDateFilter, a few days at a time.
+ * Same record contract as pageDataset (one header record, then rows of the named columns). A page shorter than the limit
+ * ends its day: the API returned full 1,000-row pages on 2026-12-08, so 1,000 is at or below its cap.
+ */
+export async function pageByDay(
+  ctx: Ctx, base: string, label: string, orderBy: string, required: string[], since: string, until: string,
+  isoDateOf: (v: string) => string | null, onRecord: (fields: string[] | null) => void,
+): Promise<{ pages: number; rows: number; bytes: number; days: number }> {
+  if (!ctx.apiKey) throw new Error(`${label}: ${DLD_API_KEY_ENV} is not set (add it as a repository Actions secret)`);
+  const t0 = ctx.now().getTime();
+  const col = required.find((c) => c === DLD_TX_DATE_COLUMN) ?? DLD_TX_DATE_COLUMN;
+  const form = await findDateFilter(ctx, base, label, col, isoDateOf);
+  const limit = DLD_PAGE_SIZES[0];
+  const days: string[] = [];
+  for (let d = since; d <= until; d = dayAfter(d)) days.push(d);
+  let keyOf: Map<string, string> | null = null;
+  let pages = 0;
+  let rows = 0;
+  let bytes = 0;
+  let next = 0;
+  let failed = false; // one worker failing stops the others at their next page (no requests left running)
+  const emit = (recs: unknown[]) => {
+    for (const r of recs) {
+      if (!r || typeof r !== 'object' || Array.isArray(r)) { onRecord(null); continue; }
+      if (!keyOf) {
+        const lower = new Map(Object.keys(r).map((k) => [k.toLowerCase(), k] as const));
+        const missing = required.filter((c) => !lower.has(c.toLowerCase()));
+        if (missing.length) throw new Error(`${label}: API rows lack column(s) ${missing.join(', ')}; the API sends: ${names(Object.keys(r))}`);
+        keyOf = new Map(required.map((c) => [c, lower.get(c.toLowerCase())!] as const));
+        onRecord(required);
+      }
+      const o = r as Record<string, unknown>;
+      if (required.some((c) => o[keyOf!.get(c)!] === undefined)) { onRecord(null); continue; }
+      onRecord(required.map((c) => {
+        const v = o[keyOf!.get(c)!];
+        return v === null || v === undefined ? '' : typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : '';
+      }));
+    }
+  };
+  const work = async () => {
+    for (;;) {
+      if (failed) return;
+      const i = next++;
+      if (i >= days.length) return;
+      const day = days[i]!;
+      const filter = DLD_DATE_FILTERS[form]!(col, day, dayAfter(day));
+      let lastFirst = '';
+      for (let offset = 0; ; ) {
+        if (failed) return;
+        if (ctx.now().getTime() - t0 > DLD_API_BUDGET_MS) throw new Error(`${label}: over the ${DLD_API_BUDGET_MS / 60_000} minute budget at day ${i + 1} of ${days.length}`);
+        const page = await fetchPage(ctx, pageUrl(base, limit, offset, orderBy, filter), label);
+        const recs = page.records;
+        bytes += page.bytes;
+        pages++;
+        if (recs.length) {
+          const fp = JSON.stringify(recs[0]);
+          if (offset > 0 && fp === lastFirst) throw new Error(`${label}: the API returned the same page twice (offset ignored?) on day ${i + 1}`);
+          lastFirst = fp;
+        }
+        emit(recs);
+        rows += recs.length;
+        offset += recs.length;
+        if (rows > DLD_API_MAX_ROWS) throw new Error(`${label}: more than ${DLD_API_MAX_ROWS} rows, stopped`);
+        if (recs.length < limit) break;
+      }
+      if ((i + 1) % 50 === 0) ctx.log(`${label}: ${i + 1} of ${days.length} days, HTTP 200, ${rows} rows so far`);
+    }
+  };
+  const worker = async () => {
+    try { await work(); } catch (e) { failed = true; throw e; }
+  };
+  // allSettled: wait for every worker to stop before reporting, then surface the first failure.
+  const done = await Promise.allSettled(Array.from({ length: Math.min(DLD_DAY_CONCURRENCY, days.length) }, worker));
+  const bad = done.find((d) => d.status === 'rejected');
+  if (bad) throw (bad as PromiseRejectedResult).reason;
+  if (!keyOf) throw new Error(`${label}: the API returned no rows since ${since}`);
+  ctx.log(`${label}: done, HTTP 200, ${rows} rows in ${days.length} days (${pages} pages)`);
+  return { pages, rows, bytes, days: days.length };
+}
+
 // ---- job "dld" ------------------------------------------------------------------------------------------------------
 
 export async function runDld(ctx: Ctx) {
@@ -218,7 +361,7 @@ export async function runDld(ctx: Ctx) {
   const tx = new DldTxAggregator(today, null);
   let txPart: Parameters<typeof buildArtifact>[0]['tx'];
   try {
-    const { pages, bytes } = await pageDataset(ctx, DLD_TX_API, `dataset ${DLD_TX_DATASET}`, DLD_TX_ORDER_BY, Object.values(DLD_TX_COLUMNS), [], (r) => tx.record(r));
+    const { pages, bytes } = await pageByDay(ctx, DLD_TX_API, `dataset ${DLD_TX_DATASET}`, DLD_TX_ORDER_BY, Object.values(DLD_TX_COLUMNS), DLD_SINCE, today, isoDate, (r) => tx.record(r));
     const parts = 1; // one source (the API); the artifact field keeps its old meaning of "files read"
     summary.transactions_pages = pages;
     summary.transactions_download_mb = Math.round(bytes / 1e6);

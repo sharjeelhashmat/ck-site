@@ -31,6 +31,12 @@ const CHUNK = 200;
 // Cached bodies are a few hundred bytes each: 100 per statement stays well under D1's 100 KB statement limit.
 const CACHE_CHUNK = 100;
 export const GUARD_RATIO = 0.9;
+/**
+ * Since 2026-12-08 the DLD transactions come from Data.Dubai's API and only rows from DLD_SINCE (2025-01-01) are read
+ * (the API is too slow to page all 1.8 million rows), so rows_total counts those rows only. The 90% guard compares a run
+ * only with earlier runs on the same footing: runs that started at or after this time.
+ */
+export const GUARD_BASELINE_FROM = '2026-12-08T14:30:00.000Z';
 
 function chunks<T>(a: T[], size = CHUNK): T[][] {
   const out: T[][] = [];
@@ -83,9 +89,10 @@ export function buildSql(x: BuildInput): string {
   const written = `(SELECT dld_written FROM market_sync_runs WHERE run_id = ${id}) = 1`;
   const jsError = x.errors.length ? x.errors.join('; ').slice(0, 900) : '';
   const sanity = `dld_transactions: rows_total ${x.rowsTotal} is below ${GUARD_RATIO * 100}% of the previous run`;
-  // pass = 1 when the DLD aggregates exist and rows_total >= 90% of the last run that wrote DLD data (or there is none).
+  // pass = 1 when the DLD aggregates exist and rows_total >= 90% of the last run since GUARD_BASELINE_FROM that wrote DLD
+  // data (or there is none).
   const pass = x.dld
-    ? `(SELECT CASE WHEN prev IS NULL OR ${x.dld.rowsTotal} >= ${GUARD_RATIO} * prev THEN 1 ELSE 0 END FROM (SELECT (SELECT rows_total FROM market_sync_runs WHERE dld_written = 1 ORDER BY started_at DESC LIMIT 1) AS prev))`
+    ? `(SELECT CASE WHEN prev IS NULL OR ${x.dld.rowsTotal} >= ${GUARD_RATIO} * prev THEN 1 ELSE 0 END FROM (SELECT (SELECT rows_total FROM market_sync_runs WHERE dld_written = 1 AND started_at >= ${q(GUARD_BASELINE_FROM)} ORDER BY started_at DESC LIMIT 1) AS prev))`
     : '0';
   // ok: no failure recorded. A week waiting for the UAE runner is not a failure (no email for an offline PC).
   const okExpr = x.errors.length ? '0' : x.dld ? 'g.pass' : x.dldWaiting ? '1' : '0';
