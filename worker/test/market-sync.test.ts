@@ -11,7 +11,7 @@ import { buildArtifact, validateArtifact } from '../scripts/market-sync/artifact
 import { badRowsProblem, CsvParser, DLD_TX_COLUMNS, DldProjectsAggregator, DldTxAggregator, isoDate, parseAdrec, parseCsv, safeUrl } from '../scripts/market-sync/dld';
 import { buildSql, cacheRows, checkSql, GUARD_BASELINE_FROM } from '../scripts/market-sync/sql';
 import { priorPeriod, ytdPeriod } from '../src/market-core';
-import { apiRecords, DLD_DATE_FILTERS, DLD_PAGE_SIZES, DLD_PROJECTS_API, DLD_RETRY_WAITS_MS, DLD_TX_API, f5SupportId, fetchPage, findDateFilter, pageByDay, pageDataset, pageUrl, readDld, runApply, runDld, type Ctx } from '../scripts/market-sync/sync';
+import { apiRecords, DLD_DATE_FILTERS, DLD_PAGE_SIZES, DLD_PROJECTS_API, DLD_RETRY_WAITS_MS, DLD_TX_API, f5SupportId, fetchPage, findDateFilter, findPageSize, pageByWindow, pageDataset, rateLimitInfo, retryAfterMs, DLD_RATE_WAITS_MS, DLD_MIN_GAP_MS, DLD_WINDOW_PAGE_SIZES, apiRequests, pageUrl, readDld, runApply, runDld, type Ctx } from '../scripts/market-sync/sync';
 import { csvLine, fixtureLines, HEADER, row } from './market-fixture';
 
 const TODAY = '2026-10-16';
@@ -496,7 +496,7 @@ describe('ADREC parsing and logging', () => {
     expect(logs.join('\n')).not.toContain('?');
     expect(urls.every((u) => !u.includes(KEY))).toBe(true);
     expect(logs).toContain('dataset 470061: date filter form 1 works (1 rows in the probe week)');
-    expect(logs.some((l) => l.startsWith(`dataset 470061: done, HTTP 200, ${since2025} rows in 654 days`))).toBe(true);
+    expect(logs.some((l) => l.startsWith(`dataset 470061: done, HTTP 200, ${since2025} rows in 94 weeks`))).toBe(true);
     expect(summary.rows_total).toBe(since2025);
     expect(since2025).toBeLessThan(lines.length - 1); // rows before 2025 are not read
     expect(summary.projects_rows).toBe(1);
@@ -682,11 +682,11 @@ describe('Data.Dubai API pager', () => {
     expect(() => apiRecords(JSON.parse(unauth), 'tx')).toThrow(/gateway answered with an error object \(keys: Exception\)/);
   });
 
-  it('retries network errors, 429 and 5xx with backoff, then gives up', async () => {
+  it('retries network errors, 408 and 5xx with backoff, then gives up', async () => {
     let calls = 0;
     const flaky: typeof fetch = async (u) => { calls++; if (calls === 1) throw new TypeError('fetch failed'); if (calls === 2) return new Response('', { status: 503 }); return servePage([{ a_col: 1, b_col: 1 }], String(u)); };
     const waits: number[] = [];
-    const ctx = { ...ctxWith(flaky), sleep: async (ms: number) => { waits.push(ms); } };
+    const ctx = { ...ctxWith(flaky), sleep: async (ms: number) => { if (ms !== DLD_MIN_GAP_MS) waits.push(ms); } };
     expect((await fetchPage(ctx, `${DLD_TX_API}?limit=1&offset=0`, 'tx')).records).toHaveLength(1);
     expect(waits).toEqual([DLD_RETRY_WAITS_MS[0], DLD_RETRY_WAITS_MS[1]]);
     const down: typeof fetch = async () => new Response('', { status: 502 });
@@ -732,45 +732,119 @@ describe('Data.Dubai API pager', () => {
     expect(pageUrl(DLD_TX_API, 1000, 0, null, "instance_date>='2025-01-01' AND instance_date<'2025-01-02'")).toBe(`${DLD_TX_API}?limit=1000&offset=0&filter=instance_date%3E='2025-01-01'%20AND%20instance_date%3C'2025-01-02'`);
   });
 
-  it('by day: pages a busy day past 1,000 rows, retries a 408, reads only the days asked for', async () => {
+  it('429: logs the limit details (no key, no URL), honours Retry-After, else waits minutes; then gives up', async () => {
+    const body = JSON.stringify({ Exception: 'Quota exceeded for key KEY-123 on https://apis.data.dubai/x?y=1, resets 00:00' });
+    let n = 0;
+    const limited: typeof fetch = async (u) => (++n <= 2
+      ? new Response(body, { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '90', 'x-ratelimit-remaining': '0' } })
+      : servePage([{ a_col: 1 }], String(u)));
+    const waits: number[] = [];
+    const log: string[] = [];
+    const ctx = { ...ctxWith(limited, log), apiKey: 'KEY-123', sleep: async (ms: number) => { if (ms !== DLD_MIN_GAP_MS) waits.push(ms); } };
+    expect((await fetchPage(ctx, `${DLD_TX_API}?limit=1&offset=0`, 'tx')).records).toHaveLength(1);
+    expect(waits).toEqual([90_000, 90_000]);
+    expect(log[0]).toBe('tx: HTTP 429 (rate limit): retry-after=90, x-ratelimit-remaining=0; Quota exceeded for key [key] on [url] resets 00:00');
+    expect(log.join('\n')).not.toMatch(/KEY-123|apis\.data\.dubai\/x/);
+    const always: typeof fetch = async () => new Response('{}', { status: 429, headers: { 'content-type': 'application/json' } });
+    const w2: number[] = [];
+    await expect(fetchPage({ ...ctxWith(always), sleep: async (ms: number) => { if (ms !== DLD_MIN_GAP_MS) w2.push(ms); } }, `${DLD_TX_API}?limit=1`, 'tx'))
+      .rejects.toThrow(/HTTP 429 \(rate limit\) after 5 tries over about 18 minutes/);
+    expect(w2).toEqual([...DLD_RATE_WAITS_MS]);
+    expect(retryAfterMs('120', 0)).toBe(120_000);
+    expect(retryAfterMs('Wed, 09 Dec 2026 08:00:00 GMT', Date.parse('2026-12-09T07:59:00Z'))).toBe(60_000);
+    expect(retryAfterMs(null, 0)).toBeNull();
+    expect(rateLimitInfo(new Response('x'), 'x', 'k')).toBe('no rate-limit headers or message');
+  });
+
+  it('keeps at least DLD_MIN_GAP_MS between requests and counts them', async () => {
+    let t = Date.parse('2030-01-01T00:00:00Z');
+    const gaps: number[] = [];
+    const before = apiRequests();
+    const ctx: Ctx = { ...ctxWith(async (u) => servePage([{ a_col: 1 }], String(u))), now: () => new Date(t), sleep: async (ms) => { gaps.push(ms); t += ms; } };
+    await fetchPage(ctx, `${DLD_TX_API}?limit=1&offset=0`, 'tx');
+    await fetchPage(ctx, `${DLD_TX_API}?limit=1&offset=0`, 'tx');
+    expect(gaps).toEqual([DLD_MIN_GAP_MS]);
+    expect(apiRequests() - before).toBe(2);
+  });
+
+  it('page size: uses the largest size the API serves in full, learns a silent cap, steps down on 400 or 408', async () => {
+    const month = Array.from({ length: 30_000 }, (_, i) => ({ instance_date: '2025-03-15', a_col: i }));
+    const full: typeof fetch = async (u) => servePage(month, String(u));
+    expect(await findPageSize(ctxWith(full), DLD_TX_API, 'tx', 'id', 'instance_date', 0)).toBe(DLD_WINDOW_PAGE_SIZES[0]);
+    const capped: typeof fetch = async (u) => servePage(month, String(u), 2500);
+    const log: string[] = [];
+    expect(await findPageSize(ctxWith(capped, log), DLD_TX_API, 'tx', 'id', 'instance_date', 0)).toBe(2500);
+    expect(log).toEqual(['tx: the API caps pages at 2500 rows (asked for 10000)']);
+    const picky: typeof fetch = async (u) => {
+      const lim = Number(new URL(String(u)).searchParams.get('limit'));
+      if (lim === 10_000) return new Response('{}', { status: 400, headers: { 'content-type': 'application/json' } });
+      if (lim === 5_000) return new Response('{}', { status: 408, headers: { 'content-type': 'application/json' } });
+      return servePage(month, String(u));
+    };
+    expect(await findPageSize(ctxWith(picky), DLD_TX_API, 'tx', 'id', 'instance_date', 0)).toBe(2_000);
+  });
+
+  it('by window: weekly windows, a window larger than a page, a 408 at a size steps the size down; reads only since..until', async () => {
     const rows = [
-      { instance_date: '2025-03-04', a_col: 'p' },
-      ...Array.from({ length: 1500 }, (_, i) => ({ instance_date: '2025-03-05', a_col: String(i) })),
-      { instance_date: '2025-03-07', a_col: 'q' },
-      { instance_date: '2024-12-31', a_col: 'old' },
+      ...Array.from({ length: 30_000 }, (_, i) => ({ instance_date: '2025-03-15', a_col: `m${i}` })), // probe month
+      { instance_date: '2025-03-04', a_col: 'p' }, // probe week
+      ...Array.from({ length: 12_500 }, (_, i) => ({ instance_date: '2026-01-05', a_col: String(i) })),
+      { instance_date: '2026-01-09', a_col: 'q' },
+      { instance_date: '2025-12-31', a_col: 'old' },
     ];
-    let t408 = 0;
+    let timeouts = 0;
     const api: typeof fetch = async (u) => {
-      if (new URL(String(u)).searchParams.get('offset') === '1000' && !t408++) return new Response('{}', { status: 408, headers: { 'content-type': 'application/json' } });
+      const q = new URL(String(u)).searchParams;
+      if (q.get('offset') === '10000' && q.get('limit') === '10000') { timeouts++; return new Response('{}', { status: 408, headers: { 'content-type': 'application/json' } }); }
       return servePage(rows, String(u));
     };
     const out: (string[] | null)[] = [];
     const log: string[] = [];
-    const r = await pageByDay(ctxWith(api, log), DLD_TX_API, 'tx', 'id', ['instance_date', 'a_col'], '2025-03-04', '2025-03-07', isoDate, (f) => out.push(f));
-    expect(r).toMatchObject({ rows: 1502, days: 4 });
+    const r = await pageByWindow(ctxWith(api, log), DLD_TX_API, 'tx', 'id', ['instance_date', 'a_col'], '2026-01-01', '2026-01-14', isoDate, (f) => out.push(f));
+    expect(r).toMatchObject({ rows: 12_501, windows: 2 });
     expect(out[0]).toEqual(['instance_date', 'a_col']);
-    expect(out).toHaveLength(1503);
-    expect(t408).toBe(2);
-    expect(log.some((l) => l.includes('HTTP 408, retry 1'))).toBe(true);
+    expect(out).toHaveLength(12_502);
+    expect(log.some((l) => l.includes('page size 10000 -> 5000 from window 1'))).toBe(true);
+    expect(r.pageSize).toBe(5_000);
+    expect(timeouts).toBe(4); // one try and three retries at 10,000, then 5,000
   });
 
-  it('by day: one failing day stops the other workers and fails the dataset', async () => {
+  it('simulated full run: 2025 onward (~6,000 rows a week), a 60-a-minute rate limit and a 5,000-row cap finish in ~150 requests', async () => {
+    const rows: { instance_date: string; a_col: number }[] = [];
+    for (let d = '2025-01-01'; d <= '2026-12-09'; d = dayAfterT(d)) for (let i = 0; i < 860; i++) rows.push({ instance_date: d, a_col: i });
+    let t = Date.parse('2026-12-09T07:00:00Z');
+    const stamps: number[] = [];
     let calls = 0;
+    let limited = 0;
     const api: typeof fetch = async (u) => {
       calls++;
-      const f = new URL(String(u)).searchParams.get('filter') ?? '';
-      if (f.includes("'2025-03-02'")) return servePage([{ instance_date: '2025-03-04', a_col: 1 }], String(u));
-      if (f.includes("'2025-01-02' AND")) return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } });
-      return new Response('[]', { headers: { 'content-type': 'application/json' } });
+      stamps.push(t);
+      while (stamps.length && stamps[0]! <= t - 60_000) stamps.shift();
+      if (stamps.length > 60) { limited++; return new Response('{"Exception":"rate"}', { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '30' } }); }
+      t += 3_000; // each page takes 3 s
+      return servePage(rows, String(u), 5_000);
     };
-    await expect(pageByDay(ctxWith(api), DLD_TX_API, 'tx', 'id', ['instance_date', 'a_col'], '2025-01-01', '2026-12-31', isoDate, () => {})).rejects.toThrow(/HTTP 404/);
-    expect(calls).toBeLessThan(20);
+    const ctx: Ctx = { fetch: api, log: () => {}, now: () => new Date(t), uuid, apiKey: 'K', sleep: async (ms) => { t += ms; } };
+    const t0 = t;
+    let n = 0;
+    const r = await pageByWindow(ctx, DLD_TX_API, 'tx', 'id', ['instance_date', 'a_col'], '2025-01-01', '2026-12-09', isoDate, () => { n++; });
+    expect(r.rows).toBe(rows.length);
+    expect(r.pageSize).toBe(5_000);
+    expect(calls).toBeLessThan(260);
+    expect(limited).toBe(0);
+    expect((t - t0) / 60_000).toBeLessThan(30);
   });
 
   it('epoch-millisecond dates are read too', () => {
     expect(isoDate('1767225600000')).toBe('2026-01-01');
   });
 });
+
+function dayAfterT(d: string): string {
+  const x = new Date(`${d}T00:00:00Z`);
+  x.setUTCDate(x.getUTCDate() + 1);
+  return x.toISOString().slice(0, 10);
+}
 
 /** CSV lines (header first) as API-style JSON objects keyed by column name. */
 function toObjects(lines: string[]): Record<string, string>[] {
