@@ -39,9 +39,45 @@ export const DLD_PROJECTS_ORDER_BY = 'project_id';
 /** Hard stops: never page forever. The transactions file had 1.83 million rows on 2026-11-26. */
 export const DLD_API_MAX_ROWS = 5_000_000;
 export const DLD_API_BUDGET_MS = 170 * 60_000;
+export const DLD_HARD_STOP_MS = 175 * 60_000;
 export const DLD_PAGE_TIMEOUT_MS = 120_000;
 /** Transient failures (network, HTTP 408, 429 and 5xx) are retried after these waits. */
 export const DLD_RETRY_WAITS_MS = [5_000, 20_000, 60_000] as const;
+/**
+ * HTTP 429 (rate limit; 9 Dec 2026 runs #115/#116 got it on their very first request) waits much longer: Retry-After
+ * when the gateway sends one (capped at 15 minutes), else these waits, about 18 minutes in all.
+ */
+export const DLD_RATE_WAITS_MS = [60_000, 120_000, 300_000, 600_000] as const;
+export const DLD_RETRY_AFTER_CAP_MS = 15 * 60_000;
+/** At least this long between two API requests, so the sync never bursts. */
+export const DLD_MIN_GAP_MS = 500;
+let lastRequestAt = 0;
+let requestCount = 0;
+/** API requests made by this process (logged in the dld summary, so the next limit question has a number). */
+export const apiRequests = () => requestCount;
+
+/** What a 429 says about the limit: rate-limit headers and the gateway's message, key and URLs removed, 300 chars. */
+export function rateLimitInfo(res: Response, body: string, key: string): string {
+  const hs: string[] = [];
+  res.headers.forEach((v, k) => { if (/^(retry-after|x-?rate-?limit|ratelimit|x-quota|quota)/i.test(k)) hs.push(`${k}=${v.slice(0, 60)}`); });
+  let msg = '';
+  try {
+    const j = JSON.parse(body) as Record<string, unknown>;
+    msg = Object.values(j).filter((v) => typeof v === 'string').join(' ');
+  } catch { /* not JSON: no message */ }
+  if (key) msg = msg.split(key).join('[key]');
+  msg = msg.replace(/https?:\/\/\S+/g, '[url]').replace(/[\r\n|]+/g, ' ').trim().slice(0, 300);
+  return [hs.join(', '), msg].filter(Boolean).join('; ') || 'no rate-limit headers or message';
+}
+
+/** Seconds or an HTTP date, in ms; null when absent or unreadable. */
+export function retryAfterMs(v: string | null, now: number): number | null {
+  if (!v) return null;
+  const t = v.trim();
+  if (/^\d+$/.test(t)) return Number(t) * 1000;
+  const d = Date.parse(t);
+  return Number.isFinite(d) ? Math.max(0, d - now) : null;
+}
 /** Every progress line is written for the first page, then every this many pages, then at the end. */
 export const DLD_LOG_EVERY_PAGES = 100;
 
@@ -61,6 +97,8 @@ const names = (ks: string[]) => ks.filter((k) => NAME_RE.test(k)).slice(0, 60).j
 
 /** A 400-class answer that may mean "limit too large" or "unknown order_by column": the pager steps down. */
 export class DldBadRequest extends Error {}
+/** HTTP 408 on every try: the page is too slow for the gateway; the window pager steps the page size down. */
+export class DldTimeout extends Error {}
 
 export function pageUrl(base: string, limit: number, offset: number, orderBy: string | null, filter?: string): string {
   const q = new URLSearchParams({ limit: String(limit), offset: String(offset) });
@@ -93,13 +131,18 @@ const sleepReal = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 /**
  * One API page. Classifies every failure with a message that holds host and path only (no query, no key, no body):
  * an HTML answer (the data.dubai firewall), a rejected key (401/403), a bad request (DldBadRequest), anything else.
- * Network errors, 429 and 5xx are retried with backoff.
+ * Network errors, 408 and 5xx are retried with backoff; 429 waits for Retry-After or minutes (DLD_RATE_WAITS_MS).
  */
 export async function fetchPage(ctx: Ctx, url: string, label: string): Promise<{ status: number; records: unknown[]; bytes: number }> {
   const sleep = ctx.sleep ?? sleepReal;
+  let rateTries = 0;
   for (let attempt = 0; ; attempt++) {
     let res: Response;
     let body: string;
+    const gap = lastRequestAt + DLD_MIN_GAP_MS - ctx.now().getTime();
+    if (gap > 0) await sleep(Math.min(gap, DLD_MIN_GAP_MS)); // capped: a clock step never means a long wait
+    lastRequestAt = ctx.now().getTime();
+    requestCount++;
     try {
       res = await ctx.fetch(url, { headers: { accept: 'application/json', 'x-gateway-apikey': ctx.apiKey ?? '' }, signal: AbortSignal.timeout(DLD_PAGE_TIMEOUT_MS) });
       body = await res.text();
@@ -118,13 +161,27 @@ export async function fetchPage(ctx: Ctx, url: string, label: string): Promise<{
     }
     if (res.status === 401 || res.status === 403) throw new Error(`${label}: ${safeUrl(url)} rejected the API key (HTTP ${res.status}); check the ${DLD_API_KEY_ENV} secret`);
     if (res.status === 400 || res.status === 413 || res.status === 422) throw new DldBadRequest(`${label}: ${safeUrl(url)} returned HTTP ${res.status}`);
-    if (res.status === 408 || res.status === 429 || res.status >= 500) {
+    if (res.status === 429) {
+      if (rateTries === 0) ctx.log(`${label}: HTTP 429 (rate limit): ${rateLimitInfo(res, body, ctx.apiKey ?? '')}`);
+      if (rateTries < DLD_RATE_WAITS_MS.length) {
+        const after = retryAfterMs(res.headers.get('retry-after'), ctx.now().getTime());
+        const wait = after === null ? DLD_RATE_WAITS_MS[rateTries]! : Math.min(after, DLD_RETRY_AFTER_CAP_MS);
+        rateTries++;
+        attempt--; // rate-limit waits have their own count
+        ctx.log(`${label}: HTTP 429, waiting ${Math.round(wait / 1000)} s (rate-limit retry ${rateTries} of ${DLD_RATE_WAITS_MS.length})`);
+        await sleep(wait);
+        continue;
+      }
+      throw new Error(`${label}: ${safeUrl(url)} returned HTTP 429 (rate limit) after ${rateTries + 1} tries over about ${Math.round(DLD_RATE_WAITS_MS.reduce((a, b) => a + b, 0) / 60_000)} minutes`);
+    }
+    if (res.status === 408 || res.status >= 500) {
       if (attempt < DLD_RETRY_WAITS_MS.length) {
         ctx.log(`${label}: HTTP ${res.status}, retry ${attempt + 1} of ${DLD_RETRY_WAITS_MS.length}`);
         await sleep(DLD_RETRY_WAITS_MS[attempt]!);
         continue;
       }
-      throw new Error(`${label}: ${safeUrl(url)} returned HTTP ${res.status} after ${attempt + 1} tries`);
+      const msg = `${label}: ${safeUrl(url)} returned HTTP ${res.status} after ${attempt + 1} tries`;
+      throw res.status === 408 ? new DldTimeout(msg) : new Error(msg);
     }
     if (!res.ok) throw new Error(`${label}: ${safeUrl(url)} returned HTTP ${res.status}`);
     let json: unknown;
@@ -219,7 +276,9 @@ export async function pageDataset(
  */
 export const DLD_TX_DATE_COLUMN = 'instance_date';
 export const DLD_TX_PROBE_WEEK = ['2025-03-02', '2025-03-09'] as const; // Sunday to Sunday, a busy week
-export const DLD_DAY_CONCURRENCY = 3;
+/** One request at a time (9 Dec 2026: three in parallel, ~1,600 requests in 18 min, then HTTP 429 the next day). */
+/** Days per window: a week keeps offsets small (a busy week is under 10,000 rows) with about half the requests of a day. */
+export const DLD_WINDOW_DAYS = 7;
 export const DLD_DATE_FILTERS: ((col: string, from: string, to: string) => string)[] = [
   (c, f, t) => `${c}>='${f}' AND ${c}<'${t}'`,
   (c, f, t) => `${c}>='${f} 00:00:00' AND ${c}<'${t} 00:00:00'`,
@@ -268,28 +327,63 @@ export async function findDateFilter(ctx: Ctx, base: string, label: string, col:
   throw new Error(`${label}: no date filter form works (${tried.join('; ')})`);
 }
 
+/** Page sizes for the transaction windows, largest first: the API's maximum "limit" is not published. */
+export const DLD_WINDOW_PAGE_SIZES = [10_000, 5_000, 2_000, 1_000] as const;
+/** A month with far more rows than the largest page size, used once to learn the API's real page cap. */
+export const DLD_CAP_PROBE_MONTH = ['2025-03-01', '2025-04-01'] as const;
+
 /**
- * Pages each day from `since` to `until` (inclusive) with the filter form found by findDateFilter, a few days at a time.
- * Same record contract as pageDataset (one header record, then rows of the named columns). A page shorter than the limit
- * ends its day: the API returned full 1,000-row pages on 2026-12-08, so 1,000 is at or below its cap.
+ * The largest page the API really serves: asks for one busy month at each size, largest first, stepping down on a
+ * 400-class answer or a timeout. A full page means the size is honoured; a shorter page means the API caps pages at that
+ * many rows (the month has far more), and that count is used. 1-2 requests when the largest size works.
  */
-export async function pageByDay(
+export async function findPageSize(ctx: Ctx, base: string, label: string, orderBy: string, col: string, form: number): Promise<number> {
+  const [from, to] = DLD_CAP_PROBE_MONTH;
+  const filter = DLD_DATE_FILTERS[form]!(col, from, to);
+  for (const size of DLD_WINDOW_PAGE_SIZES) {
+    try {
+      const { records } = await fetchPage(ctx, pageUrl(base, size, 0, orderBy, filter), label);
+      if (records.length === size) { ctx.log(`${label}: page size ${size} works`); return size; }
+      if (records.length > 0 && records.length < size) {
+        ctx.log(`${label}: the API caps pages at ${records.length} rows (asked for ${size})`);
+        return records.length;
+      }
+      throw new Error(`${label}: the page-size probe month returned no rows`);
+    } catch (e) {
+      if (!(e instanceof DldBadRequest) && !(e instanceof DldTimeout)) throw e;
+      ctx.log(`${e.message} at page size ${size}; trying a smaller page`);
+    }
+  }
+  throw new Error(`${label}: no page size from ${DLD_WINDOW_PAGE_SIZES.join(', ')} works`);
+}
+
+/**
+ * Transactions from `since` to `until` (inclusive), one DLD_WINDOW_DAYS window at a time, with the date filter form
+ * found by findDateFilter and the page size found by findPageSize. A page shorter than that size ends its window (the
+ * size is what the API really serves, so a short page is the end). A window that times out at a size steps down to the
+ * next smaller one. Same record contract as pageDataset (one header record, then rows of the named columns).
+ * About 100 windows for 2025 onward: about 100 to 150 requests in all (9 Dec 2026: 1,000-row pages by day needed ~1,200).
+ */
+export async function pageByWindow(
   ctx: Ctx, base: string, label: string, orderBy: string, required: string[], since: string, until: string,
   isoDateOf: (v: string) => string | null, onRecord: (fields: string[] | null) => void,
-): Promise<{ pages: number; rows: number; bytes: number; days: number }> {
+): Promise<{ pages: number; rows: number; bytes: number; windows: number; pageSize: number }> {
   if (!ctx.apiKey) throw new Error(`${label}: ${DLD_API_KEY_ENV} is not set (add it as a repository Actions secret)`);
   const t0 = ctx.now().getTime();
-  const col = required.find((c) => c === DLD_TX_DATE_COLUMN) ?? DLD_TX_DATE_COLUMN;
+  const col = DLD_TX_DATE_COLUMN;
   const form = await findDateFilter(ctx, base, label, col, isoDateOf);
-  const limit = DLD_PAGE_SIZES[0];
-  const days: string[] = [];
-  for (let d = since; d <= until; d = dayAfter(d)) days.push(d);
+  let size = await findPageSize(ctx, base, label, orderBy, col, form);
+  const windows: [string, string][] = [];
+  for (let d = since; d <= until; ) {
+    let e = d;
+    for (let k = 0; k < DLD_WINDOW_DAYS && e <= until; k++) e = dayAfter(e);
+    windows.push([d, e]);
+    d = e;
+  }
   let keyOf: Map<string, string> | null = null;
   let pages = 0;
   let rows = 0;
   let bytes = 0;
-  let next = 0;
-  let failed = false; // one worker failing stops the others at their next page (no requests left running)
   const emit = (recs: unknown[]) => {
     for (const r of recs) {
       if (!r || typeof r !== 'object' || Array.isArray(r)) { onRecord(null); continue; }
@@ -308,45 +402,41 @@ export async function pageByDay(
       }));
     }
   };
-  const work = async () => {
-    for (;;) {
-      if (failed) return;
-      const i = next++;
-      if (i >= days.length) return;
-      const day = days[i]!;
-      const filter = DLD_DATE_FILTERS[form]!(col, day, dayAfter(day));
-      let lastFirst = '';
-      for (let offset = 0; ; ) {
-        if (failed) return;
-        if (ctx.now().getTime() - t0 > DLD_API_BUDGET_MS) throw new Error(`${label}: over the ${DLD_API_BUDGET_MS / 60_000} minute budget at day ${i + 1} of ${days.length}`);
-        const page = await fetchPage(ctx, pageUrl(base, limit, offset, orderBy, filter), label);
-        const recs = page.records;
-        bytes += page.bytes;
-        pages++;
-        if (recs.length) {
-          const fp = JSON.stringify(recs[0]);
-          if (offset > 0 && fp === lastFirst) throw new Error(`${label}: the API returned the same page twice (offset ignored?) on day ${i + 1}`);
-          lastFirst = fp;
-        }
-        emit(recs);
-        rows += recs.length;
-        offset += recs.length;
-        if (rows > DLD_API_MAX_ROWS) throw new Error(`${label}: more than ${DLD_API_MAX_ROWS} rows, stopped`);
-        if (recs.length < limit) break;
+  for (let i = 0; i < windows.length; i++) {
+    const [from, to] = windows[i]!;
+    const filter = DLD_DATE_FILTERS[form]!(col, from, to);
+    let lastFirst = '';
+    for (let offset = 0; ; ) {
+      if (ctx.now().getTime() - t0 > DLD_API_BUDGET_MS) throw new Error(`${label}: over the ${DLD_API_BUDGET_MS / 60_000} minute budget at window ${i + 1} of ${windows.length}`);
+      let page: Awaited<ReturnType<typeof fetchPage>>;
+      try {
+        page = await fetchPage(ctx, pageUrl(base, size, offset, orderBy, filter), label);
+      } catch (e) {
+        const smaller = DLD_WINDOW_PAGE_SIZES.find((x) => x < size);
+        if (!(e instanceof DldTimeout) || !smaller) throw e;
+        ctx.log(`${e.message}; page size ${size} -> ${smaller} from window ${i + 1}`);
+        size = smaller;
+        continue;
       }
-      if ((i + 1) % 50 === 0) ctx.log(`${label}: ${i + 1} of ${days.length} days, HTTP 200, ${rows} rows so far`);
+      const recs = page.records;
+      bytes += page.bytes;
+      pages++;
+      if (recs.length) {
+        const fp = JSON.stringify(recs[0]);
+        if (offset > 0 && fp === lastFirst) throw new Error(`${label}: the API returned the same page twice (offset ignored?) in window ${i + 1}`);
+        lastFirst = fp;
+      }
+      emit(recs);
+      rows += recs.length;
+      offset += recs.length;
+      if (rows > DLD_API_MAX_ROWS) throw new Error(`${label}: more than ${DLD_API_MAX_ROWS} rows, stopped`);
+      if (recs.length < size) break;
     }
-  };
-  const worker = async () => {
-    try { await work(); } catch (e) { failed = true; throw e; }
-  };
-  // allSettled: wait for every worker to stop before reporting, then surface the first failure.
-  const done = await Promise.allSettled(Array.from({ length: Math.min(DLD_DAY_CONCURRENCY, days.length) }, worker));
-  const bad = done.find((d) => d.status === 'rejected');
-  if (bad) throw (bad as PromiseRejectedResult).reason;
+    if ((i + 1) % 10 === 0) ctx.log(`${label}: ${i + 1} of ${windows.length} weeks, HTTP 200, ${rows} rows so far`);
+  }
   if (!keyOf) throw new Error(`${label}: the API returned no rows since ${since}`);
-  ctx.log(`${label}: done, HTTP 200, ${rows} rows in ${days.length} days (${pages} pages)`);
-  return { pages, rows, bytes, days: days.length };
+  ctx.log(`${label}: done, HTTP 200, ${rows} rows in ${windows.length} weeks (${pages} pages of up to ${size})`);
+  return { pages, rows, bytes, windows: windows.length, pageSize: size };
 }
 
 // ---- job "dld" ------------------------------------------------------------------------------------------------------
@@ -361,7 +451,7 @@ export async function runDld(ctx: Ctx) {
   const tx = new DldTxAggregator(today, null);
   let txPart: Parameters<typeof buildArtifact>[0]['tx'];
   try {
-    const { pages, bytes } = await pageByDay(ctx, DLD_TX_API, `dataset ${DLD_TX_DATASET}`, DLD_TX_ORDER_BY, Object.values(DLD_TX_COLUMNS), DLD_SINCE, today, isoDate, (r) => tx.record(r));
+    const { pages, bytes } = await pageByWindow(ctx, DLD_TX_API, `dataset ${DLD_TX_DATASET}`, DLD_TX_ORDER_BY, Object.values(DLD_TX_COLUMNS), DLD_SINCE, today, isoDate, (r) => tx.record(r));
     const parts = 1; // one source (the API); the artifact field keeps its old meaning of "files read"
     summary.transactions_pages = pages;
     summary.transactions_download_mb = Math.round(bytes / 1e6);
@@ -391,6 +481,7 @@ export async function runDld(ctx: Ctx) {
   projPart = { ...projPart, columns: cols };
   summary.projects_columns = cols.join(', ') || 'n/a';
   summary.seconds = Math.round((ctx.now().getTime() - t0) / 1000);
+  summary.api_requests = apiRequests();
   summary.errors = [txPart.ok ? '' : txPart.error, projPart.ok ? '' : projPart.error].filter(Boolean).join(' | ') || 'none';
   // Every dataset failed: the job exits non-zero so it shows red on the PC (apply records it as a failure).
   const allFailed = !txPart.ok && !projPart.ok;
@@ -463,6 +554,9 @@ async function main(): Promise<number> {
   const mode = process.argv[2];
   const ctx: Ctx = { fetch, log: (s) => console.log(s), now: () => new Date(), uuid: () => crypto.randomUUID() };
   if (mode === 'dld') {
+    // Watchdog: if the PC loses the runner mid-job (8 Dec 2026), GitHub cannot stop this process; it stops itself after
+    // DLD_HARD_STOP_MS so it never keeps calling the API in the background. unref(): it never keeps the process alive.
+    setTimeout(() => { console.error('market-data-sync: hard stop after 175 minutes'); process.exit(1); }, DLD_HARD_STOP_MS).unref();
     const { artifact, summary, allFailed } = await runDld({ ...ctx, apiKey: process.env[DLD_API_KEY_ENV] ?? '' });
     writeFileSync(arg('--out'), JSON.stringify(artifact));
     report('market-data-sync: DLD (UAE runner)', summary);
