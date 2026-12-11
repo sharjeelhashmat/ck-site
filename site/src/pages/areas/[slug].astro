@@ -106,6 +106,7 @@ const adCard = ad
           period: servedPeriod(b),
           name: card.dataset.name,
           dldArea: area,
+          backup_from: b.backup_from,
           area: { rank: b.area.rank, area: b.area.area_en, label: b.area.label, value_bn: b.area.value_bn, prior_value_bn: b.area.prior_value_bn, share_pct: b.area.share_pct, change_pct: b.area.change_pct, prior_zero: b.area.prior_zero },
         });
         if (!html) return;

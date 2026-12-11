@@ -382,7 +382,7 @@ describe('SQL generation', () => {
     d.exec(r.sql);
     expect(d.prepare('SELECT COUNT(*) AS c FROM dld_area_month').get()).toEqual(count);
     expect(d.prepare("SELECT COUNT(*) AS c FROM market_stats WHERE source = 'adrec_ytd'").get()).toEqual({ c: 1 });
-    expect(d.prepare('SELECT ok, dld_written, dld_status, error FROM market_sync_runs WHERE run_id = ?').get(r.runId)).toEqual({ ok: 0, dld_written: 0, dld_status: 'failed', error: 'dld job: failure after starting on the UAE runner' });
+    expect(d.prepare('SELECT ok, dld_written, dld_status, error FROM market_sync_runs WHERE run_id = ?').get(r.runId)).toEqual({ ok: 0, dld_written: 0, dld_status: 'failed', error: 'dld job: failure after starting on the UAE runner; backup not used: the Data Dubai credit is not live yet on the deployed Worker and site' });
     expect(d.prepare("SELECT COUNT(*) AS c FROM events WHERE type = 'market_sync_failed'").get()).toEqual({ c: 1 });
     expect(() => d.exec(checkSql(r.runId, 'now'))).toThrow(/CHECK constraint/);
   });
@@ -398,7 +398,7 @@ describe('SQL generation', () => {
       expect(r.summary.errors).toBe('none');
       d.exec(r.sql);
       expect(d.prepare('SELECT ok, dld_written, dld_status, adrec_ok, error FROM market_sync_runs WHERE run_id = ?').get(r.runId))
-        .toEqual({ ok: 1, dld_written: 0, dld_status: 'waiting_for_runner', adrec_ok: 1, error: null });
+        .toEqual({ ok: 1, dld_written: 0, dld_status: 'waiting_for_runner', adrec_ok: 1, error: 'backup not used: the Data Dubai credit is not live yet on the deployed Worker and site' });
       expect(d.prepare('SELECT COUNT(*) AS c FROM dld_area_month').get()).toEqual(count);
       expect(d.prepare("SELECT COUNT(*) AS c FROM market_stats WHERE source = 'adrec_ytd'").get()).toEqual({ c: 1 });
       expect(d.prepare("SELECT COUNT(*) AS c FROM events WHERE type = 'market_sync_failed'").get()).toEqual({ c: 0 });

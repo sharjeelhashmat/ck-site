@@ -25,6 +25,24 @@ async function latestAsOf(db: D1Database): Promise<string | null> {
   return r?.as_of ?? null;
 }
 
+/**
+ * While the newest DLD write is a backup run (dld_status 'written_backup', market-sync/backup.ts), the first month that
+ * is not official data, so the site can credit Data Dubai (CC BY 4.0) for those months; null when the data is official.
+ */
+async function backupFrom(db: D1Database): Promise<string | null> {
+  const r = await db.prepare(`SELECT (SELECT dld_status FROM market_sync_runs WHERE dld_written = 1 ORDER BY started_at DESC LIMIT 1) AS s,
+    (SELECT substr(as_of, 1, 7) FROM market_sync_runs WHERE dld_status = 'written' AND as_of IS NOT NULL ORDER BY started_at DESC LIMIT 1) AS c`).first<{ s: string | null; c: string | null }>();
+  return r?.s === 'written_backup' && r.c ? r.c : null;
+}
+
+/** Adds backup_from to a 200 body computed live while the backup is in use, when the body's months reach it. */
+async function withBackup(db: D1Database, body: unknown): Promise<unknown> {
+  if (!body || typeof body !== 'object') return body;
+  const last = (body as { last_month?: unknown }).last_month;
+  const from = await backupFrom(db);
+  return from && typeof last === 'string' && last >= from ? { ...(body as object), backup_from: from } : body;
+}
+
 async function areaSums(db: D1Database, p: Period, area?: string): Promise<AreaSums[]> {
   const sql = `SELECT area_en, SUM(res_sales_value) AS value, SUM(res_sales_count) AS count, SUM(res_offplan_count) AS offplan
     FROM dld_area_month WHERE month >= ?1 AND month <= ?2 ${area === undefined ? '' : 'AND area_en = ?3'} GROUP BY area_en`;
@@ -39,7 +57,7 @@ async function liveAreas(db: D1Database, p: Period): Promise<MarketResult> {
   const totals = (await db.prepare('SELECT month, trans_group, value FROM dld_month_totals WHERE month >= ?1 AND month <= ?2')
     .bind(`${asOf.slice(0, 4)}-01`, asOf.slice(0, 7)).all<TotalsRow>()).results ?? [];
   const body = areasBody(p, await areaSums(db, p), await areaSums(db, priorPeriod(p)), totals.map((r) => ({ ...r, value: Number(r.value) })), asOf);
-  return body ? { status: 200, body } : { status: 404, body: { ok: false, error: 'period_not_available' } };
+  return body ? { status: 200, body: await withBackup(db, body) } : { status: 404, body: { ok: false, error: 'period_not_available' } };
 }
 
 /** Live /market/area/<area_en>: the same fields for one area, ranked against every area in the period. */
@@ -47,7 +65,7 @@ async function liveArea(db: D1Database, areaEn: string, p: Period): Promise<Mark
   const asOf = await latestAsOf(db);
   if (!asOf || asOf < p.endDate) return { status: 404, body: { ok: false, error: 'period_not_available' } };
   const body = areaBodies(p, await areaSums(db, p), await areaSums(db, priorPeriod(p), areaEn), asOf).get(areaEn);
-  return body ? { status: 200, body } : { status: 404, body: { ok: false, error: 'not_found' } };
+  return body ? { status: 200, body: await withBackup(db, body) } : { status: 404, body: { ok: false, error: 'not_found' } };
 }
 
 // ---- market_cache (migration 0005) ------------------------------------------------------------------------------------
@@ -117,11 +135,20 @@ export async function marketLaunches(db: D1Database): Promise<Served> {
   return { status: 200, body: { dubai: launchesDubai(d), abu_dhabi: launchesAbuDhabi(a) } };
 }
 
-/** Last successful DLD write and last successful ADREC read, as ISO instants; null if never. Nothing else. */
-export async function marketStatus(db: D1Database): Promise<MarketResult> {
+/**
+ * Last successful DLD write and last successful ADREC read, as ISO instants; null if never. Nothing else, so the gate's
+ * strict two-key check holds. ?v=2 adds dld_source ('official' or 'backup', null if never): the sync reads it to know the
+ * deployed Worker marks backup figures before it writes any.
+ */
+export async function marketStatus(db: D1Database, v2 = false): Promise<MarketResult> {
   const t = async (where: string) =>
     (await db.prepare(`SELECT MAX(finished_at) AS t FROM market_sync_runs WHERE ${where}`).first<{ t: string | null }>())?.t ?? null;
-  return { status: 200, body: { dld_synced_at: await t('dld_written = 1'), adrec_synced_at: await t('adrec_ok = 1') } };
+  const body: Record<string, string | null> = { dld_synced_at: await t('dld_written = 1'), adrec_synced_at: await t('adrec_ok = 1') };
+  if (v2) {
+    const r = await db.prepare('SELECT dld_status FROM market_sync_runs WHERE dld_written = 1 ORDER BY started_at DESC LIMIT 1').first<{ dld_status: string | null }>();
+    body.dld_source = r ? (r.dld_status === 'written_backup' ? 'backup' : 'official') : null;
+  }
+  return { status: 200, body };
 }
 
 // ---- Per-isolate memo ------------------------------------------------------------------------------------------------
@@ -180,7 +207,7 @@ export async function handleMarket(req: Request, url: URL, db: D1Database, corsO
   if (hit !== null) return new Response(hit, { status: 200, headers });
   let out: Served;
   try {
-    if (isStatus) out = await marketStatus(db);
+    if (isStatus) out = await marketStatus(db, url.searchParams.get('v') === '2');
     else if (url.pathname === '/market/launches') out = await marketLaunches(db);
     else if (url.pathname === '/market/areas') out = await marketAreas(db, period);
     else if (area !== null) out = await marketArea(db, area, period);
