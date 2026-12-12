@@ -337,8 +337,9 @@ describe('artifact: built on the UAE runner, validated as untrusted on the apply
     // success: the artifact is read and validated (started is always true then; it is not needed).
     const good = readDld(ok, 'success', 'true', TODAY);
     expect([good.errors, good.waiting, good.tx !== null]).toEqual([[], undefined, true]);
-    // Never reached the PC: waiting, whatever GitHub reports for an expired or skipped queued job.
-    for (const result of ['cancelled', 'skipped', 'failure', '']) {
+    // Never reached the PC: waiting, whatever GitHub reports for an expired or skipped queued job (success included:
+    // the job has continue-on-error, so an expired queue can be reported as success).
+    for (const result of ['cancelled', 'skipped', 'failure', 'success', '']) {
       const w = readDld(ok, result, '', TODAY);
       expect([w.waiting, w.errors, w.tx], result).toEqual([true, [], null]);
     }

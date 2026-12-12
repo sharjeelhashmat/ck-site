@@ -492,7 +492,7 @@ export async function runDld(ctx: Ctx) {
   summary.seconds = Math.round((ctx.now().getTime() - t0) / 1000);
   summary.api_requests = apiRequests();
   summary.errors = [txPart.ok ? '' : txPart.error, projPart.ok ? '' : projPart.error].filter(Boolean).join(' | ') || 'none';
-  // Every dataset failed: the job exits non-zero so it shows red on the PC (apply records it as a failure).
+  // Every dataset failed: main() still exits 0 (the artifact carries the reasons); apply records them and uses the backup.
   const allFailed = !txPart.ok && !projPart.ok;
   return { artifact: buildArtifact({ today, now, tx: txPart, projects: projPart }), summary, allFailed };
 }
@@ -505,12 +505,14 @@ export const DLD_RESULTS = ['success', 'failure', 'cancelled', 'skipped'] as con
  * Classifies the dld job by its result AND whether it ever started on the UAE PC (its first step sets started=true,
  * before anything else), so the outcome never depends on how GitHub reports a job whose 24-hour queue expired:
  *   success                          -> the artifact is read and validated as untrusted input;
- *   not success, never started       -> "waiting_for_runner": the PC was off; not a failure, no email, the gate re-queues;
+ *   never started (any result)       -> "waiting_for_runner": the PC was off; not a failure, no email, the gate re-queues;
  *   not success, started on the PC   -> a failure (the Check step fails, GitHub emails the owner).
  */
 export function readDld(path: string, dldResult: string, dldStarted: string, today: string): ValidDld {
   const none = (why: string): ValidDld => ({ today, tx: null, rowsTotal: 0, rowsBad: 0, projects: null, projectsColumns: [], errors: [why] });
-  if (dldResult !== 'success' && dldStarted !== 'true') return { today, tx: null, rowsTotal: 0, rowsBad: 0, projects: null, projectsColumns: [], errors: [], waiting: true };
+  // Never started -> waiting, whatever the result says: the dld job has continue-on-error, so GitHub may report
+  // success for a job that never ran (an expired 24-hour queue on an offline PC).
+  if (dldStarted !== 'true') return { today, tx: null, rowsTotal: 0, rowsBad: 0, projects: null, projectsColumns: [], errors: [], waiting: true };
   if (dldResult !== 'success') return none(`dld job: ${DLD_RESULTS.includes(dldResult as never) ? dldResult : 'unknown result'} after starting on the UAE runner`);
   if (!existsSync(path)) return none('dld job: no artifact');
   if (statSync(path).size > MAX_ARTIFACT_BYTES) return none('dld artifact: too large');
@@ -610,10 +612,9 @@ async function main(): Promise<number> {
     const { artifact, summary, allFailed } = await runDld({ ...ctx, apiKey: process.env[DLD_API_KEY_ENV] ?? '' });
     writeFileSync(arg('--out'), JSON.stringify(artifact));
     report('market-data-sync: DLD (UAE runner)', summary);
-    if (allFailed) {
-      console.error(`market-data-sync: every DLD dataset failed: ${String(summary.errors).slice(0, 500)}`);
-      return 1;
-    }
+    // Every dataset failed: still exit 0, so the artifact (which carries the reasons) is uploaded and apply records
+    // them and falls back to the backup. An offline or failing PC must never fail the run (owner rule 2026-12-12).
+    if (allFailed) console.log(`market-data-sync: every DLD dataset failed (apply records it and uses the backup): ${String(summary.errors).slice(0, 500)}`);
     return 0;
   }
   if (mode === 'apply') {
