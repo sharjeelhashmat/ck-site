@@ -16,6 +16,17 @@ export const SOURCES = {
 };
 export const EMIRATES = { dubai: 'Dubai', abu_dhabi: 'Abu Dhabi' };
 
+/**
+ * The credit for months served from the backup source (owner decision 2026-12-11: Data Dubai while Data.Dubai's feed is
+ * unavailable; CC BY 4.0 requires it wherever those figures are shown). Named, never linked: the domain is the identifier.
+ * '' unless the Worker's body names backup_from (YYYY-MM, the first month from Data Dubai).
+ * @param {unknown} from
+ */
+export function backupCredit(from) {
+  if (typeof from !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(from)) return '';
+  return ` Figures from ${MONTHS[Number(from.slice(5, 7)) - 1]} ${from.slice(0, 4)} on: Data Dubai (datadubai.ae), from Dubai Land Department open data, CC BY 4.0.`;
+}
+
 /** @param {string} s */
 export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -139,7 +150,7 @@ const pct1 = (x) => `${x.toFixed(1)}%`;
 
 /**
  * @param {'dubai'|'abu_dhabi'} emirate
- * @param {{sales_bn: number, total_bn: number, mortgages_bn: number, as_of: string, year?: number}|null} ytd
+ * @param {{sales_bn: number, total_bn: number, mortgages_bn: number, as_of: string, year?: number, backup_from?: string}|null} ytd
  */
 export function renderYtd(emirate, ytd) {
   if (!ytd || !pos(ytd.sales_bn) || !pos(ytd.total_bn) || !pos(ytd.mortgages_bn) || !fmtDate(ytd.as_of)) return '';
@@ -150,7 +161,7 @@ export function renderYtd(emirate, ytd) {
     [ytd.mortgages_bn, `mortgages, ${year} to date`],
   ];
   const source = emirate === 'dubai'
-    ? `Source: Dubai Land Department, Real Estate Transactions open data via Data.Dubai (Open Data Licence), 1 Jan to ${esc(fmtDate(ytd.as_of))}.`
+    ? `Source: Dubai Land Department, Real Estate Transactions open data via Data.Dubai (Open Data Licence), 1 Jan to ${esc(fmtDate(ytd.as_of))}.${esc(backupCredit(ytd.backup_from))}`
     : `Source: Abu Dhabi Real Estate Centre (ADREC), published year-to-date figures, as of ${esc(fmtDate(ytd.as_of))}.`;
   return `<section class="mk-block" aria-labelledby="mk-ytd-${emirate}">
 <h2 id="mk-ytd-${emirate}" class="mk-h2">${esc(year)} so far · ${EMIRATES[emirate]}</h2>
@@ -208,7 +219,7 @@ export function areaCards(emirate, period, areas) {
  * table: the cards carry the change. Abu Dhabi: the n/p note, the approved chart caption and the report line under the
  * grid; in change order the n/p areas go last, without a change rank.
  * @param {'dubai'|'abu_dhabi'} emirate
- * @param {{period: string, areas: AreaRow[], published?: string|null, chart_caption?: string}} d
+ * @param {{period: string, areas: AreaRow[], published?: string|null, chart_caption?: string, backup_from?: string}} d
  */
 export function renderTop(emirate, d) {
   const areas = (d?.areas ?? []).filter((a) => a.value_bn > 0);
@@ -228,7 +239,7 @@ export function renderTop(emirate, d) {
     : '';
   let after;
   if (emirate === 'dubai') {
-    after = `<p class="mk-src">Source: Dubai Land Department, Real Estate Transactions open data via Data.Dubai (Open Data Licence). Residential sales value. Area names as registered by DLD.</p>`;
+    after = `<p class="mk-src">Source: Dubai Land Department, Real Estate Transactions open data via Data.Dubai (Open Data Licence). Residential sales value. Area names as registered by DLD.${esc(backupCredit(d.backup_from))}</p>`;
   } else {
     const missing = cards.filter((c) => !c.rank.change).length;
     const np = missing > 0
@@ -275,7 +286,7 @@ export function dubaiRows(body) {
  * name, the bar pair, change). On an Abu Dhabi guide with a chart the source line is the approved chart caption, which
  * names the same ADREC report (Coordinator decision 2026-11-07: one source line); otherwise the report line as before.
  * @param {'dubai'|'abu_dhabi'} emirate
- * @param {{period: string, area: AreaRow, name?: string, dldArea?: string, published?: string|null, source_url?: string, chart_caption?: string}|null} d
+ * @param {{period: string, area: AreaRow, name?: string, dldArea?: string, published?: string|null, source_url?: string, chart_caption?: string, backup_from?: string}|null} d
  */
 export function renderGuideCard(emirate, d) {
   const a = d?.area;
@@ -290,7 +301,7 @@ export function renderGuideCard(emirate, d) {
   // Hills)") is shown in full on the DLD line, so the card says what the figures cover even when there is no chart.
   const qualified = emirate === 'dubai' && Boolean(d.dldArea) && name.startsWith(`${d.dldArea} (`);
   const source = emirate === 'dubai'
-    ? `Source: Dubai Land Department, Real Estate Transactions open data via Data.Dubai (Open Data Licence). Residential sales value${d.dldArea ? ` for the DLD area ${esc(d.dldArea)}` : ''}.`
+    ? `Source: Dubai Land Department, Real Estate Transactions open data via Data.Dubai (Open Data Licence). Residential sales value${d.dldArea ? ` for the DLD area ${esc(d.dldArea)}` : ''}.${esc(backupCredit(d.backup_from))}`
     : pair && d.chart_caption
       ? esc(d.chart_caption)
       : `Source: Abu Dhabi Real Estate Centre (ADREC), ${esc(reportName(d.period))} market report${d.published ? ` (published ${esc(fmtDate(d.published))})` : ''}. Residential sales value.`;

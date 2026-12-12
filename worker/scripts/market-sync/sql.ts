@@ -12,7 +12,7 @@ export interface BuildInput {
   startedAt: string;
   finishedAt: string;
   /** DLD transactions aggregated and passed the bad-row check; null when the DLD part failed before writing. */
-  dld: { rowsTotal: number; rowsBad: number; asOf: string; areaMonths: AreaMonth[]; monthTotals: MonthTotal[] } | null;
+  dld: { rowsTotal: number; rowsBad: number; asOf: string; areaMonths: AreaMonth[]; monthTotals: MonthTotal[]; backup?: { firstMonth: string } } | null;
   /** Counts for rows_total / rows_bad even when the DLD part failed (0 when nothing was read). */
   rowsTotal: number;
   rowsBad: number;
@@ -20,6 +20,8 @@ export interface BuildInput {
   adrec: AdrecYtd | null;
   /** Failures found on the runner (download, parsing, bad rows, ADREC, projects). Empty when none. */
   errors: string[];
+  /** Recorded in the run's error column but not failures (the official DLD failure when the backup was written). */
+  notes?: string[];
   /** The UAE runner did not run this week yet (PC offline, job cancelled or skipped): recorded, not a failure. */
   dldWaiting?: boolean;
   uuid: () => string;
@@ -37,6 +39,12 @@ export const GUARD_RATIO = 0.9;
  * only with earlier runs on the same footing: runs that started at or after this time.
  */
 export const GUARD_BASELINE_FROM = '2026-12-08T14:30:00.000Z';
+/**
+ * Backup (backup.ts): the first month that is not official, i.e. the month of the newest official write's as_of. Backup
+ * rows replace D1 rows from this month on; every earlier month stays official. Official runs are dld_status 'written',
+ * backup runs 'written_backup', so this never moves forward on a backup run.
+ */
+export const OFFICIAL_CUTOFF = "(SELECT substr(as_of, 1, 7) FROM market_sync_runs WHERE dld_status = 'written' AND as_of IS NOT NULL ORDER BY started_at DESC LIMIT 1)";
 
 function chunks<T>(a: T[], size = CHUNK): T[][] {
   const out: T[][] = [];
@@ -87,19 +95,28 @@ export function cacheRows(d: { asOf: string; areaMonths: AreaMonth[]; monthTotal
 export function buildSql(x: BuildInput): string {
   const id = q(x.runId);
   const written = `(SELECT dld_written FROM market_sync_runs WHERE run_id = ${id}) = 1`;
-  const jsError = x.errors.length ? x.errors.join('; ').slice(0, 900) : '';
-  const sanity = `dld_transactions: rows_total ${x.rowsTotal} is below ${GUARD_RATIO * 100}% of the previous run`;
-  // pass = 1 when the DLD aggregates exist and rows_total >= 90% of the last run since GUARD_BASELINE_FROM that wrote DLD
-  // data (or there is none).
-  const pass = x.dld
-    ? `(SELECT CASE WHEN prev IS NULL OR ${x.dld.rowsTotal} >= ${GUARD_RATIO} * prev THEN 1 ELSE 0 END FROM (SELECT (SELECT rows_total FROM market_sync_runs WHERE dld_written = 1 AND started_at >= ${q(GUARD_BASELINE_FROM)} ORDER BY started_at DESC LIMIT 1) AS prev))`
-    : '0';
+  const jsError = [...x.errors, ...(x.notes ?? [])].join('; ').slice(0, 900);
+  const backup = x.dld?.backup ?? null;
+  const sanity = backup
+    ? `backup: the official DLD data ends before ${backup.firstMonth}, the first month the backup read`
+    : `dld_transactions: rows_total ${x.rowsTotal} is below ${GUARD_RATIO * 100}% of the previous run`;
+  // pass = 1 when the DLD aggregates exist and rows_total >= 90% of the last official run since GUARD_BASELINE_FROM (or
+  // there is none). A backup run instead needs official data reaching its first month (no gap between the two).
+  const pass = !x.dld
+    ? '0'
+    : backup
+      ? `(SELECT CASE WHEN c IS NOT NULL AND c >= ${q(backup.firstMonth)} THEN 1 ELSE 0 END FROM (SELECT ${OFFICIAL_CUTOFF} AS c))`
+      : `(SELECT CASE WHEN prev IS NULL OR ${x.dld.rowsTotal} >= ${GUARD_RATIO} * prev THEN 1 ELSE 0 END FROM (SELECT (SELECT rows_total FROM market_sync_runs WHERE dld_written = 1 AND dld_status = 'written' AND started_at >= ${q(GUARD_BASELINE_FROM)} ORDER BY started_at DESC LIMIT 1) AS prev))`;
   // ok: no failure recorded. A week waiting for the UAE runner is not a failure (no email for an offline PC).
   const okExpr = x.errors.length ? '0' : x.dld ? 'g.pass' : x.dldWaiting ? '1' : '0';
-  const statusExpr = x.dld ? "CASE WHEN g.pass = 1 THEN 'written' ELSE 'guard_failed' END" : x.dldWaiting ? "'waiting_for_runner'" : "'failed'";
+  const statusExpr = x.dld ? `CASE WHEN g.pass = 1 THEN ${backup ? "'written_backup'" : "'written'"} ELSE 'guard_failed' END` : x.dldWaiting ? "'waiting_for_runner'" : "'failed'";
   const errExpr = x.dld
     ? `CASE WHEN g.pass = 1 THEN ${jsError ? q(jsError) : 'NULL'} ELSE ${q([jsError, sanity].filter(Boolean).join('; '))} END`
     : jsError ? q(jsError) : x.dldWaiting ? 'NULL' : q('dld_transactions: not read');
+  // Backup rows go only into the months from the official cutoff on.
+  const months = backup ? ` AND month >= ${OFFICIAL_CUTOFF}` : '';
+  const monthCol = backup ? ` AND column2 >= ${OFFICIAL_CUTOFF}` : ''; // dld_area_month VALUES: column2 = month
+  const totalsMonthCol = backup ? ` AND column1 >= ${OFFICIAL_CUTOFF}` : ''; // dld_month_totals VALUES: column1 = month
   const out: string[] = [
     `-- market-data-sync run ${x.runId}. Generated; applied once with wrangler d1 execute --remote --file.`,
     `INSERT INTO market_sync_runs (run_id, started_at, finished_at, ok, rows_total, rows_bad, as_of, error, dld_written, dld_status, adrec_ok)
@@ -107,23 +124,25 @@ SELECT ${id}, ${q(x.startedAt)}, ${q(x.finishedAt)}, ${okExpr}, ${x.rowsTotal}, 
 FROM (SELECT ${pass} AS pass) AS g;`,
   ];
   if (x.dld) {
-    out.push(`DELETE FROM dld_area_month WHERE ${written};`);
+    out.push(`DELETE FROM dld_area_month WHERE ${written}${months};`);
     for (const c of chunks(x.dld.areaMonths)) {
       out.push(`INSERT INTO dld_area_month (area_en, month, res_sales_value, res_sales_count, res_offplan_count)
 SELECT column1, column2, column3, column4, column5 FROM (VALUES ${c.map((r) => `(${q(r.area_en)}, ${q(r.month)}, ${n(r.res_sales_value)}, ${r.res_sales_count}, ${r.res_offplan_count})`).join(', ')})
-WHERE ${written};`);
+WHERE ${written}${monthCol};`);
     }
-    out.push(`DELETE FROM dld_month_totals WHERE ${written};`);
+    out.push(`DELETE FROM dld_month_totals WHERE ${written}${months};`);
     for (const c of chunks(x.dld.monthTotals)) {
       out.push(`INSERT INTO dld_month_totals (month, trans_group, value, count)
 SELECT column1, column2, column3, column4 FROM (VALUES ${c.map((r) => `(${q(r.month)}, ${q(r.trans_group)}, ${n(r.value)}, ${r.count})`).join(', ')})
-WHERE ${written};`);
+WHERE ${written}${totalsMonthCol};`);
     }
   }
   if (x.dld) {
     // Replaced only together with the data (the same sanity guard): otherwise the old bodies still match the old data.
     out.push(`DELETE FROM market_cache WHERE (key LIKE 'areas:%' OR key LIKE 'area:%') AND ${written};`);
-    for (const c of chunks(cacheRows(x.dld), CACHE_CHUNK)) {
+    // A backup run holds only its own months, so it cannot precompute the bodies: the Worker computes them live from
+    // D1 (official months plus backup months) until the next official run caches them again.
+    if (!backup) for (const c of chunks(cacheRows(x.dld), CACHE_CHUNK)) {
       out.push(`INSERT INTO market_cache (key, body, computed_at)
 SELECT column1, column2, column3 FROM (VALUES ${c.map(([k, b]) => `(${q(k)}, ${q(b)}, ${q(x.finishedAt)})`).join(', ')})
 WHERE ${written};`);

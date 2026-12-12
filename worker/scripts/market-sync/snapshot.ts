@@ -63,7 +63,9 @@ export const checkStatus: Check = (body, now) => {
 export const checkAreas: Check = (body) => {
   const out: string[] = [];
   if (!isObj(body)) return ['areas: not an object'];
-  keys(body, ['period', 'prior_period', 'first_month', 'last_month', 'prior_first_month', 'prior_last_month', 'dubai'], [], 'areas', out);
+  // backup_from: only while the backup source fills the newest months (market-sync/backup.ts); the first such month.
+  keys(body, ['period', 'prior_period', 'first_month', 'last_month', 'prior_first_month', 'prior_last_month', 'dubai'], ['backup_from'], 'areas', out);
+  if ('backup_from' in body) field(typeof body.backup_from === 'string' && MONTH_RE.test(body.backup_from), 'areas.backup_from', out);
   for (const k of ['period', 'prior_period']) field(typeof body[k] === 'string' && PERIOD_RE.test(body[k] as string), `areas.${k}`, out);
   for (const k of ['first_month', 'last_month', 'prior_first_month', 'prior_last_month']) field(typeof body[k] === 'string' && MONTH_RE.test(body[k] as string), `areas.${k}`, out);
   const d = body.dubai;
@@ -181,6 +183,9 @@ ${ENDPOINTS.map((e) => `| data/market/${e.file} | GET ${e.path} | ${REPO_RAW}/da
 Each data file is the Worker's answer byte for byte, unchanged. Dubai year to date totals are in areas-ytd.json under
 dubai.ytd (sales_bn, total_bn, mortgages_bn, as_of); the top 8 Dubai areas are in dubai.top8. Abu Dhabi year to date
 figures are in launches.json under abu_dhabi.
+
+When areas-ytd.json has backup_from (YYYY-MM), Data.Dubai's official feed was unavailable: the Dubai figures for that month
+onward come from Data Dubai (datadubai.ae), from Dubai Land Department open data, CC BY 4.0. Credit it when you reuse them.
 
 manifest.json holds the schema version, fetched_at (when the job read the Worker), the Worker's address, as_of (the
 date of the newest Dubai transaction data) with the as_of date of every source, and each file's endpoint and sha256.

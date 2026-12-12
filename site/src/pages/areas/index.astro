@@ -104,14 +104,14 @@ const guideSectionsFor = (e: Emirate) => {
     .then(([areas, launches]) => {
       const dubai = areas?.dubai ?? null;
       // The Dubai label is built from the period the response names, and only when its months match it.
-      const dubaiData = dubai && servedPeriod(areas) ? { period: servedPeriod(areas), areas: dubaiRows(areas) } : null;
+      const dubaiData = dubai && servedPeriod(areas) ? { period: servedPeriod(areas), areas: dubaiRows(areas), backup_from: areas?.backup_from } : null;
       // Dubai guide cards: this year's top 8 areas under "Area guides", the rest under "More areas" (lib/guide-order.mjs);
       // without the Worker's ranking every guide stays in the first section, in JSON order.
       if (dubaiData) applyGuideSections(document, 'dubai', rankedAreas(dubaiData.areas));
       const ad = launches?.abu_dhabi ?? null;
       return {
         dubai: {
-          ytd: renderYtd('dubai', dubai?.ytd ?? null),
+          ytd: renderYtd('dubai', dubai?.ytd ? { ...dubai.ytd, backup_from: areas?.backup_from } : null),
           top: dubaiData ? renderTop('dubai', dubaiData) : '',
         },
         abu_dhabi: {

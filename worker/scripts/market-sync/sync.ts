@@ -12,10 +12,15 @@
 // "dld" pages through the DLD open data on Data.Dubai's Data API (JSON rows) and writes only aggregates; it exits
 // non-zero when every dataset failed. "apply" validates that file as untrusted input, fetches the ADREC feed itself and always writes the SQL
 // file: the data, or a failure record (Dubai then keeps its last good data). Logs show host and path only.
+// Backup (owner decision 2026-12-11, backup.ts): when dld delivers nothing, "apply" reads Data Dubai's monthly DLD
+// registry files (datadubai.ae, CC BY 4.0) for the newest months, once the deployed Worker and site carry its credit,
+// and writes them only from the month of the last official write on; earlier months stay official. A spent Data.Dubai
+// quota (HTTP 429 "Maximum Request Quota") now stops dld at once instead of waiting about 18 minutes per dataset.
 import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { buildArtifact, cleanError, MAX_ARTIFACT_BYTES, validateArtifact, type ValidDld } from './artifact.ts';
 import { badRowsProblem, DLD_PROJECT_COLUMNS, DLD_PROJECT_LOADED, DLD_SINCE, DLD_TX_COLUMNS, DldProjectsAggregator, DldTxAggregator, isoDate, parseAdrec, safeUrl, type AdrecYtd } from './dld.ts';
 import { buildSql, checkSql } from './sql.ts';
+import { BACKUP_CREDIT, creditLive, readBackup } from './backup.ts';
 
 /**
  * Data.Dubai's documented Data API (dataset page, Additional Information > Data API; read 2026-12-08): a row query API,
@@ -49,6 +54,8 @@ export const DLD_RETRY_WAITS_MS = [5_000, 20_000, 60_000] as const;
  */
 export const DLD_RATE_WAITS_MS = [60_000, 120_000, 300_000, 600_000] as const;
 export const DLD_RETRY_AFTER_CAP_MS = 15 * 60_000;
+/** Data.Dubai's gateway text when the key's request quota is spent (not a short rate limit). */
+export const DLD_QUOTA_RE = /Maximum Request Quota/i;
 /** At least this long between two API requests, so the sync never bursts. */
 export const DLD_MIN_GAP_MS = 500;
 let lastRequestAt = 0;
@@ -163,6 +170,8 @@ export async function fetchPage(ctx: Ctx, url: string, label: string): Promise<{
     if (res.status === 400 || res.status === 413 || res.status === 422) throw new DldBadRequest(`${label}: ${safeUrl(url)} returned HTTP ${res.status}`);
     if (res.status === 429) {
       if (rateTries === 0) ctx.log(`${label}: HTTP 429 (rate limit): ${rateLimitInfo(res, body, ctx.apiKey ?? '')}`);
+      // The key's quota is used up (9-11 Dec 2026: it stayed used up for days): waiting minutes never helps, so stop now.
+      if (DLD_QUOTA_RE.test(body)) throw new Error(`${label}: ${safeUrl(url)} returned HTTP 429: the API key's request quota is used up (not retried)`);
       if (rateTries < DLD_RATE_WAITS_MS.length) {
         const after = retryAfterMs(res.headers.get('retry-after'), ctx.now().getTime());
         const wait = after === null ? DLD_RATE_WAITS_MS[rateTries]! : Math.min(after, DLD_RETRY_AFTER_CAP_MS);
@@ -510,10 +519,50 @@ export function readDld(path: string, dldResult: string, dldStarted: string, tod
   return validateArtifact(raw, today);
 }
 
+/**
+ * The backup (backup.ts) when the dld job delivered nothing (PC off, failed, or an artifact that did not validate):
+ * Data Dubai's monthly files for the newest months, written only once the deployed Worker and site carry its credit.
+ * Returns the DLD part for buildSql and what to record; the official failure becomes a note when the backup is written.
+ */
+export async function tryBackup(ctx: Ctx, dld: ValidDld) {
+  const credit = await creditLive(ctx);
+  if (!credit.worker || !credit.site) {
+    const missing = [credit.worker ? '' : 'Worker', credit.site ? '' : 'site'].filter(Boolean).join(' and ');
+    return { tx: null, errors: dld.errors, notes: [`backup not used: the Data Dubai credit is not live yet on the deployed ${missing}`], summary: `not used (${missing} not deployed)` };
+  }
+  const b = await readBackup(ctx, dld.today);
+  // While the PC is merely offline, a backup that cannot be read is recorded but is not a failure (no email).
+  if (!b.ok) return dld.waiting
+    ? { tx: null, errors: dld.errors, notes: [b.error ?? 'backup failed'], summary: 'failed' }
+    : { tx: null, errors: [...dld.errors, b.error ?? 'backup failed'], notes: [], summary: 'failed' };
+  const official = dld.waiting ? 'dld job: waiting for the UAE runner' : dld.errors.join('; ');
+  const tx = { rowsTotal: b.rowsTotal, rowsBad: b.rowsBad, asOf: b.asOf, areaMonths: b.areaMonths, monthTotals: b.monthTotals, backup: { firstMonth: b.firstMonth } };
+  const months = Object.entries(b.months).map(([m, n]) => `${m}: ${n}`).join(', ');
+  return { tx, errors: [] as string[], notes: [`official DLD not delivered (${official}); backup written from ${BACKUP_CREDIT}, months from the official cutoff on (read ${months})`], summary: `written from ${b.firstMonth} (${months})` };
+}
+
 export async function runApply(ctx: Ctx, dld: ValidDld) {
   const started = ctx.now();
   const runId = ctx.uuid();
-  const errors = [...dld.errors];
+  let errors = [...dld.errors];
+  let notes: string[] = [];
+  let tx: Parameters<typeof buildSql>[0]['dld'] = dld.tx;
+  let rowsTotal = dld.rowsTotal;
+  let rowsBad = dld.rowsBad;
+  let backupSummary = 'not needed';
+  let waiting = dld.waiting === true;
+  if (!dld.tx) {
+    const b = await tryBackup(ctx, dld);
+    errors = [...b.errors];
+    notes = b.notes;
+    backupSummary = b.summary;
+    if (b.tx) {
+      tx = b.tx;
+      rowsTotal = b.tx.rowsTotal;
+      rowsBad = b.tx.rowsBad;
+      waiting = false;
+    }
+  }
   let adrec: AdrecYtd | null = null;
   try {
     const res = await ctx.fetch(ADREC_URL, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(30_000) });
@@ -523,13 +572,14 @@ export async function runApply(ctx: Ctx, dld: ValidDld) {
     errors.push(message(e));
   }
   const finished = ctx.now();
-  const sql = buildSql({ runId, startedAt: started.toISOString(), finishedAt: finished.toISOString(), dld: dld.tx, rowsTotal: dld.rowsTotal, rowsBad: dld.rowsBad, projects: dld.projects, adrec, errors, uuid: ctx.uuid, dldWaiting: dld.waiting === true });
+  const sql = buildSql({ runId, startedAt: started.toISOString(), finishedAt: finished.toISOString(), dld: tx, rowsTotal, rowsBad, projects: dld.projects, adrec, errors, notes, uuid: ctx.uuid, dldWaiting: waiting });
   const summary: Record<string, string | number> = {
-    run_id: runId, dld: dld.waiting ? 'waiting_for_runner (UAE PC offline; re-queued by the gate)' : dld.tx ? 'delivered' : 'failed', dld_as_of: dld.tx?.asOf ?? 'n/a', rows_total: dld.rowsTotal, rows_bad: dld.rowsBad,
-    area_months: dld.tx?.areaMonths.length ?? 0, projects: dld.projects ? `${dld.projects.new_projects_90d} new in 90 days, ${dld.projects.active_projects} active` : 'n/a',
+    run_id: runId, dld: dld.waiting ? 'waiting_for_runner (UAE PC offline; re-queued by the gate)' : dld.tx ? 'delivered' : 'failed', backup: backupSummary, dld_as_of: tx?.asOf ?? 'n/a', rows_total: rowsTotal, rows_bad: rowsBad,
+    area_months: tx?.areaMonths.length ?? 0, projects: dld.projects ? `${dld.projects.new_projects_90d} new in 90 days, ${dld.projects.active_projects} active` : 'n/a',
     projects_columns: dld.projectsColumns.join(', ') || 'n/a',
     adrec: adrec ? `sales ${adrec.sales_value_aed}, transactions ${adrec.transaction_value_aed}, mortgages ${adrec.mortgage_value_aed} (AED)` : 'n/a',
     errors: errors.length ? errors.join(' | ') : 'none',
+    notes: notes.length ? notes.join(' | ') : 'none',
   };
   return { sql, runId, summary };
 }
