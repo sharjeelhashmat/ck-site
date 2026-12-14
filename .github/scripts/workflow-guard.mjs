@@ -29,7 +29,7 @@
 // fourth job, "snapshot", the only job anywhere allowed a write permission (R5). It copies the Worker's public read-only
 // /market answers to JSON files on the market-data branch, so tools that cannot reach the Worker can read them from
 // raw.githubusercontent.com. Its limits (R12): permissions exactly {contents: write}; needs apply and runs only when apply
-// succeeded (if exactly "<ref guard> && needs.apply.result == 'success'"); GitHub-hosted; no secrets, environment or
+// succeeded (if exactly "<ref guard> && needs.apply.result == 'success'", or the same with "always() && " before the apply check, so it also runs when the run was cancelled by the UAE PC's 24 h queue expiry); GitHub-hosted; no secrets, environment or
 // outputs; only actions/checkout (persist-credentials: false) and actions/setup-node; no npm, npx, yarn, pnpm, curl, wget
 // or wrangler; every git push exactly "git push origin HEAD:refs/heads/market-data" (no force, no other ref); and the
 // workflow token (github.token) only in the env of the step that runs that push.
@@ -156,6 +156,9 @@ const UAE_LABELS = ['self-hosted', 'ck-uae'];
 const APPLY_JOB = 'apply';
 const SNAPSHOT_JOB = 'snapshot';
 const SNAPSHOT_IF = "needs.apply.result == 'success'";
+// Also allowed: the same with always(), so the snapshot follows a successful apply in a run that GitHub marked cancelled
+// because the UAE PC's dld job expired after 24 h in the queue (owner decision 2026-12-14).
+const SNAPSHOT_IF_ALWAYS = "always() && needs.apply.result == 'success'";
 const SNAPSHOT_PUSH = 'git push origin HEAD:refs/heads/market-data';
 const SNAPSHOT_ACTIONS_RE = /^actions\/(checkout|setup-node)@[0-9a-f]{40}$/;
 const SNAPSHOT_TOOLS_RE = /(^|[^\w.-])(npm|npx|yarn|pnpm|corepack|curl|wget|wrangler)(?=\s|$|[;&|)<>])/i;
@@ -263,7 +266,8 @@ function checkSnapshotJob(job, bad) {
   if ('environment' in job) bad('the snapshot job must not use an environment', 'environment');
   if ('outputs' in job) bad('the snapshot job must not have outputs', 'outputs');
   if (!same(job.needs, APPLY_JOB) && !same(job.needs, [APPLY_JOB])) bad(`the snapshot job must need exactly ${APPLY_JOB}`, 'needs');
-  if (typeof job.if !== 'string' || unwrapExpr(job.if) !== `${GUARD} && ${SNAPSHOT_IF}`) bad(`the snapshot job if must be exactly: ${GUARD} && ${SNAPSHOT_IF}`, 'if');
+  const snapIfs = [`${GUARD} && ${SNAPSHOT_IF}`, `${GUARD} && ${SNAPSHOT_IF_ALWAYS}`];
+  if (typeof job.if !== 'string' || !snapIfs.includes(unwrapExpr(job.if))) bad(`the snapshot job if must be exactly one of: ${snapIfs.join(' | ')}`, 'if');
   if (TOKEN_RE.test(JSON.stringify(job.env ?? {})) || TOKEN_RE.test(JSON.stringify(job.defaults ?? {}))) bad('the workflow token may appear only in the env of the push step', 'env');
   const steps = Array.isArray(job.steps) ? job.steps : [];
   steps.forEach((step, i) => {
