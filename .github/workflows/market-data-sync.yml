@@ -192,9 +192,11 @@ jobs:
   # raw.githubusercontent.com but not the Worker get the same figures. No secrets, no environment, no install. The
   # workflow token (contents: write, this job only) appears only in the push step, which pushes to market-data only.
   # Nothing is committed when the data files and README are unchanged.
+  # always(): when the UAE PC stays off, GitHub expires dld after 24 h and marks the run cancelled; apply still writes
+  # (backup), and the snapshot must follow it, or the market-data copy (read by the Content task) stays behind.
   snapshot:
     needs: apply
-    if: github.ref == 'refs/heads/phase2-site' && needs.apply.result == 'success'
+    if: github.ref == 'refs/heads/phase2-site' && always() && needs.apply.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
