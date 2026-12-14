@@ -29,7 +29,7 @@
 // fourth job, "snapshot", the only job anywhere allowed a write permission (R5). It copies the Worker's public read-only
 // /market answers to JSON files on the market-data branch, so tools that cannot reach the Worker can read them from
 // raw.githubusercontent.com. Its limits (R12): permissions exactly {contents: write}; needs apply and runs only when apply
-// succeeded (if exactly "<ref guard> && needs.apply.result == 'success'"); GitHub-hosted; no secrets, environment or
+// succeeded (if exactly "<ref guard> && always() && needs.apply.result == 'success'", so it also runs when the run was cancelled by the UAE PC's 24 h queue expiry); GitHub-hosted; no secrets, environment or
 // outputs; only actions/checkout (persist-credentials: false) and actions/setup-node; no npm, npx, yarn, pnpm, curl, wget
 // or wrangler; every git push exactly "git push origin HEAD:refs/heads/market-data" (no force, no other ref); and the
 // workflow token (github.token) only in the env of the step that runs that push.
@@ -155,7 +155,7 @@ const UAE_JOB = 'dld';
 const UAE_LABELS = ['self-hosted', 'ck-uae'];
 const APPLY_JOB = 'apply';
 const SNAPSHOT_JOB = 'snapshot';
-const SNAPSHOT_IF = "needs.apply.result == 'success'";
+const SNAPSHOT_IF = "always() && needs.apply.result == 'success'";
 const SNAPSHOT_PUSH = 'git push origin HEAD:refs/heads/market-data';
 const SNAPSHOT_ACTIONS_RE = /^actions\/(checkout|setup-node)@[0-9a-f]{40}$/;
 const SNAPSHOT_TOOLS_RE = /(^|[^\w.-])(npm|npx|yarn|pnpm|corepack|curl|wget|wrangler)(?=\s|$|[;&|)<>])/i;

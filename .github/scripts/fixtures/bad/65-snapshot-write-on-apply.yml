@@ -175,7 +175,7 @@ jobs:
   # Snapshot: copies the Worker's public read-only /market answers to the market-data branch after a successful apply.
   snapshot:
     needs: apply
-    if: github.ref == 'refs/heads/phase2-site' && needs.apply.result == 'success'
+    if: github.ref == 'refs/heads/phase2-site' && always() && needs.apply.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
