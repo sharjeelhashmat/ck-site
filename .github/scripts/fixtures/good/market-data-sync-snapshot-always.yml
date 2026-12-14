@@ -1,5 +1,4 @@
 # as: market-data-sync.yml
-# expect: R12
 name: market-data-sync
 # Weekly market-data sync (owner EXECUTE 2026-10-11; guard exception 2026-10-16; UAE runner 2026-10-16; weekly 2026-10-17).
 # The update is due every Monday 14:07 Dubai. The workflow fires twice a day (02:07 and 14:07 Dubai) and the gate job
@@ -173,7 +172,7 @@ jobs:
   # Snapshot: copies the Worker's public read-only /market answers to the market-data branch after a successful apply.
   snapshot:
     needs: apply
-    if: github.ref == 'refs/heads/phase2-site' && always()
+    if: github.ref == 'refs/heads/phase2-site' && always() && needs.apply.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
