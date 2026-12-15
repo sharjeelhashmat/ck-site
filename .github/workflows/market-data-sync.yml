@@ -45,6 +45,7 @@ jobs:
       contents: read
     outputs:
       run: ${{ steps.gate.outputs.run }}
+      pc: ${{ steps.gate.outputs.pc }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,7 +61,9 @@ jobs:
 
   dld:
     needs: gate
-    if: github.ref == 'refs/heads/phase2-site' && needs.gate.outputs.run == 'true'
+    # pc=false while Data.Dubai refuses the API key for its used-up quota this month (gate.ts decidePc): the job could only
+    # fail, and an offline PC would hold apply (and the backup) for up to 24 h. Manual runs always try the PC.
+    if: github.ref == 'refs/heads/phase2-site' && needs.gate.outputs.run == 'true' && needs.gate.outputs.pc == 'true'
     runs-on: [self-hosted, ck-uae]
     # The PC being off, asleep or failing must never fail the run (owner rule 2026-12-12): apply decides from the
     # started output and the artifact, and falls back to the backup.
