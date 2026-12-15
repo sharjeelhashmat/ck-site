@@ -1,6 +1,6 @@
 // The weekly gate (worker/scripts/market-sync/gate.ts): Monday 12:00 Dubai cutoff maths, the decision, and fail-open.
 import { describe, expect, it } from 'vitest';
-import { decide, parseStatus, readStatus, STATUS_URL, weeklyCutoff } from '../scripts/market-sync/gate';
+import { decide, decidePc, parseQuotaHit, parseStatus, readQuotaHit, readStatus, STATUS_URL, weeklyCutoff } from '../scripts/market-sync/gate';
 
 // Monday 19 Oct 2026, 12:00 Dubai = 08:00 UTC. The Monday before is 12 Oct.
 const MON = '2026-10-19T08:00:00.000Z';
@@ -101,5 +101,41 @@ describe('reading /market/status', () => {
     expect(parseStatus(status(null, '2026-10-19T11:00:00Z'), now)).toEqual(status(null, '2026-10-19T11:00:00Z'));
     expect(parseStatus([], now)).toBeNull();
     expect(parseStatus(null, now)).toBeNull();
+  });
+});
+
+describe('pc: skip the UAE PC job while the Data.Dubai key is refused for quota this month', () => {
+  // Tuesday 15 Dec 2026, 14:07 Dubai = 10:07 UTC. December starts 30 Nov 20:00 UTC (1 Dec 00:00 Dubai).
+  const now = at('2026-12-15T10:07:00Z');
+  it('a quota refusal this month (Dubai time) skips the PC on a scheduled run', () => {
+    expect(decidePc({ event: 'schedule', now, quotaHitAt: '2026-12-09T18:29:00.000Z' }).pc).toBe(false);
+    expect(decidePc({ event: 'schedule', now, quotaHitAt: '2026-11-30T20:00:00.000Z' }).pc).toBe(false); // 1 Dec 00:00 Dubai
+  });
+  it('a refusal from last month: the PC is tried again (first open week of the month)', () => {
+    expect(decidePc({ event: 'schedule', now, quotaHitAt: '2026-11-30T19:59:59.000Z' }).pc).toBe(true);
+    expect(decidePc({ event: 'schedule', now: at('2027-01-04T08:30:00Z'), quotaHitAt: '2026-12-28T08:30:00.000Z' }).pc).toBe(true);
+  });
+  it('no refusal on record, or a manual run: the PC runs (today\'s behaviour)', () => {
+    expect(decidePc({ event: 'schedule', now, quotaHitAt: null }).pc).toBe(true);
+    expect(decidePc({ event: 'workflow_dispatch', now, quotaHitAt: '2026-12-15T06:00:00.000Z' }).pc).toBe(true);
+  });
+  it('reads ?v=2 of the fixed URL; anything missing, odd or failing reads as null (pc stays true)', async () => {
+    let asked = '';
+    const hit = '2026-12-09T18:29:00.000Z';
+    expect(await readQuotaHit(async (u) => { asked = String(u); return new Response(JSON.stringify({ ...status(null), dld_source: 'backup', dld_quota_hit_at: hit })); }, now)).toBe(hit);
+    expect(asked).toBe(`${STATUS_URL}?v=2`);
+    expect(await readQuotaHit(async () => { throw new Error('down'); }, now)).toBeNull();
+    expect(await readQuotaHit(async () => new Response('{}', { status: 503 }), now)).toBeNull();
+    expect(parseQuotaHit({ ...status(null), dld_source: 'backup' }, now)).toBeNull(); // Worker without the field (deployed today)
+    expect(parseQuotaHit({ dld_quota_hit_at: 'yesterday' }, now)).toBeNull();
+    expect(parseQuotaHit({ dld_quota_hit_at: '2027-01-01T00:00:00.000Z' }, now)).toBeNull();
+    expect(parseQuotaHit([], now)).toBeNull();
+  });
+  it('the marker the Worker looks for is the text sync.ts writes on a quota refusal', async () => {
+    const { readFileSync } = await import('node:fs');
+    const read = (f: string) => readFileSync(new URL(f, import.meta.url), 'utf8');
+    const marker = /export const DLD_QUOTA_MARKER = "([^"]+)";/.exec(read('../src/market.ts'))?.[1];
+    expect(marker).toBe("the API key's request quota is used up");
+    expect(read('../scripts/market-sync/sync.ts')).toContain(`returned HTTP 429: ${marker} (not retried)`);
   });
 });

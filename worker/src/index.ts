@@ -1,3 +1,4 @@
+import { MONITOR_CRON, MONITOR_SITE_URL, runMonitor } from './monitor';
 import { outboundBlockers, readConfig, type Config } from './config';
 import { sha256Hex } from './hash';
 import { subscribe, unsubscribeFeedbackForm, validateFeedback, type NewsletterDeps } from './newsletter';
@@ -322,8 +323,28 @@ export default {
     }
   },
 
-  // Daily data retention (B4, owner decision 2026-10-17): cron "17 1 * * *" in wrangler.toml.
-  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+  // Two crons in wrangler.toml: the health monitor (MONITOR_CRON, every 30 minutes, src/monitor.ts) and, for any other
+  // cron, the daily data retention (B4, owner decision 2026-10-17, "17 1 * * *").
+  async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (event.cron === MONITOR_CRON) {
+      const cfg = readConfig(env as unknown as Record<string, string | undefined>);
+      const keys = { resend: env.RESEND_API_KEY, brevo: env.BREVO_API_KEY };
+      ctx.waitUntil(runMonitor({
+        now: () => new Date(),
+        fetch: (u, i) => fetch(u, i),
+        db: env.DB,
+        kv: env.KV,
+        siteUrl: MONITOR_SITE_URL,
+        alert: async (subject, text, key) => {
+          if (outboundBlockers(cfg, 'alerts').length > 0) throw new Error('no_sender');
+          return sendEmail(cfg.emailProvider, keys, cfg.senders.alerts, cfg.alertEmail, { stream: 'leads', to: cfg.alertEmail, toName: 'Sharjeel Hashmat', subject, text }, key);
+        },
+      }).then(
+        (r) => console.log('monitor', JSON.stringify({ checks: r.checks.map((c) => `${c.name}:${c.ok ? 'ok' : 'FAIL'}`), sent: r.sent.length, errors: r.errors })),
+        (e) => { console.error('monitor: failed', safeError(e)); throw e; },
+      ));
+      return;
+    }
     // Counts only in the log; the run is also recorded in retention_runs (audit F8).
     ctx.waitUntil(runAndRecordRetention(env.DB, new Date()).then(
       (r) => console.log('retention', JSON.stringify(r)),

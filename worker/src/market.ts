@@ -138,8 +138,10 @@ export async function marketLaunches(db: D1Database): Promise<Served> {
 /**
  * Last successful DLD write and last successful ADREC read, as ISO instants; null if never. Nothing else, so the gate's
  * strict two-key check holds. ?v=2 adds dld_source ('official' or 'backup', null if never): the sync reads it to know the
- * deployed Worker marks backup figures before it writes any.
+ * deployed Worker marks backup figures before it writes any, and dld_quota_hit_at (see below) for the gate.
  */
+export const DLD_QUOTA_MARKER = "the API key's request quota is used up";
+
 export async function marketStatus(db: D1Database, v2 = false): Promise<MarketResult> {
   const t = async (where: string) =>
     (await db.prepare(`SELECT MAX(finished_at) AS t FROM market_sync_runs WHERE ${where}`).first<{ t: string | null }>())?.t ?? null;
@@ -147,6 +149,13 @@ export async function marketStatus(db: D1Database, v2 = false): Promise<MarketRe
   if (v2) {
     const r = await db.prepare('SELECT dld_status FROM market_sync_runs WHERE dld_written = 1 ORDER BY started_at DESC LIMIT 1').first<{ dld_status: string | null }>();
     body.dld_source = r ? (r.dld_status === 'written_backup' ? 'backup' : 'official') : null;
+    // When Data.Dubai last refused the API key for its used-up quota (sync.ts writes DLD_QUOTA_MARKER into the run's
+    // error), unless an official write came after it; null otherwise. The gate skips the UAE PC while this is recent.
+    const q = await db.prepare(
+      `SELECT MAX(started_at) AS t FROM market_sync_runs WHERE instr(error, ?1) > 0
+         AND started_at > COALESCE((SELECT MAX(started_at) FROM market_sync_runs WHERE dld_status = 'written'), '')`,
+    ).bind(DLD_QUOTA_MARKER).first<{ t: string | null }>();
+    body.dld_quota_hit_at = q?.t ?? null;
   }
   return { status: 200, body };
 }

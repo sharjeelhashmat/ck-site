@@ -4,7 +4,7 @@
 import { env } from 'cloudflare:workers';
 import { beforeEach, describe, expect, it } from 'vitest';
 import worker, { type Env } from '../src/index';
-import { clearMarketMemo } from '../src/market';
+import { clearMarketMemo, DLD_QUOTA_MARKER } from '../src/market';
 import { buildSql } from '../scripts/market-sync/sql';
 import { OPEN_LIMITS } from './helpers';
 
@@ -58,7 +58,7 @@ const get = async (path: string) => {
 describe('/market/* and the backup source', () => {
   it('before any sync: status has its two keys; ?v=2 adds dld_source null', async () => {
     expect(Object.keys((await get('/market/status')).body).sort()).toEqual(['adrec_synced_at', 'dld_synced_at']);
-    expect((await get('/market/status?v=2')).body).toEqual({ dld_synced_at: null, adrec_synced_at: null, dld_source: null });
+    expect((await get('/market/status?v=2')).body).toEqual({ dld_synced_at: null, adrec_synced_at: null, dld_source: null, dld_quota_hit_at: null });
   });
 
   it('official data: no backup_from anywhere; dld_source official', async () => {
@@ -85,5 +85,18 @@ describe('/market/* and the backup source', () => {
     expect([h1.status, 'backup_from' in h1.body]).toEqual([200, false]);
     expect((await get('/market/status?v=2')).body.dld_source).toBe('backup');
     expect(Object.keys((await get('/market/status')).body).sort()).toEqual(['adrec_synced_at', 'dld_synced_at']);
+  });
+  it('?v=2 dld_quota_hit_at: the latest run Data.Dubai refused for quota, until an official write comes after it', async () => {
+    expect((await get('/market/status?v=2')).body.dld_quota_hit_at).toBeNull(); // a backup run without the refusal
+    const note = `official DLD not delivered (dld_transactions: https://apis.data.dubai/... returned HTTP 429: ${DLD_QUOTA_MARKER} (not retried)); backup written`;
+    for (const startedAt of ['2026-12-09T18:29:00.000Z', '2026-12-15T06:30:00.000Z']) {
+      await apply(buildSql({ runId: uuid(), startedAt, finishedAt: startedAt, rowsTotal: 0, rowsBad: 0, dld: null, projects: null, adrec: null, errors: [], notes: [note], uuid, dldWaiting: true }));
+    }
+    expect((await get('/market/status?v=2')).body.dld_quota_hit_at).toBe('2026-12-15T06:30:00.000Z');
+    expect(Object.keys((await get('/market/status')).body).sort()).toEqual(['adrec_synced_at', 'dld_synced_at']); // v1 unchanged
+    // The key works again: an official write after the refusal clears it.
+    const ok = official().replaceAll('2026-12-01T07:00:00.000Z', '2026-12-16T07:00:00.000Z');
+    await apply(ok);
+    expect((await get('/market/status?v=2')).body.dld_quota_hit_at).toBeNull();
   });
 });
