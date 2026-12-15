@@ -59,6 +59,18 @@
 // `if [ "$VAR" != "true" ]; then ... exit <non-zero> ... fi`; in every job that builds the site it comes before the first
 // build step, and at least one job has it.
 //
+// CI status (owner EXECUTE "Housekeeping route X" 2026-12-15): the Housekeeping task cannot read the GitHub API, so each
+// watched workflow (uptime, readiness, market-data-sync, deploy-site, deploy, deploy-staging, rollback; never ci.yml) may
+// end with one job "ci-status" that records its run's result on the orphan branch ci-status (status/<workflow>.json,
+// .github/scripts/ci-status.mjs), readable from raw.githubusercontent.com. Its limits (R5, R12): permissions exactly
+// {contents: write}; continue-on-error: true (a status write never fails the run); needs every other job of the workflow
+// and if exactly "<ref guard> && always()"; GitHub-hosted; no secrets, environment, outputs or services; only
+// actions/checkout (persist-credentials: false); no npm, npx, yarn, pnpm, curl, wget or wrangler; node runs only
+// "node $GITHUB_WORKSPACE/.github/scripts/ci-status.mjs --dir $d --workflow <this workflow>"; every git push exactly
+// "git push origin HEAD:refs/heads/ci-status" (no force, no other ref, never market-data); the workflow token only in the
+// env of the step that runs that push. readiness.yml and rollback.yml keep their job rules; ci-status is the one extra job
+// each may have, and it needs no environment (R17).
+//
 // Rules (see RULES below). R0 covers scope (.github/actions/, workflow files outside .github/workflows/) and YAML
 // parsing (any parse error or warning, alias explosion). Rules for deploy/deploy-site/rollback key off the file name
 // stem, case-insensitive, so deploy.yaml and Deploy.yml get the same rules as deploy.yml.
@@ -86,7 +98,7 @@ export const RULES = {
   R9: 'static deploy concurrency',
   R10: 'static working-directory',
   R11: 'rollback.yml structure',
-  R12: 'runner labels; anything not GitHub-hosted is self-hosted, allowed only for market-data-sync job dld; market-data-sync jobs, and the limits of its snapshot job',
+  R12: 'runner labels; anything not GitHub-hosted is self-hosted, allowed only for market-data-sync job dld; market-data-sync jobs, and the limits of its snapshot job and of every ci-status job',
   R13: 'no container: or services: in any job',
   R14: 'shell is bash, cmd or pwsh',
   R15: 'no ${{ github.event.* / github.head_ref / inputs.* }} inside run:',
@@ -133,6 +145,12 @@ const READINESS_ENV = MARKET_SYNC_ENV;
 const READINESS_SECRETS = ['CF_D1_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'];
 const READINESS_D1_RE = /^npx --no-install wrangler d1 execute ck-leads --remote --json --command SELECT\s[^;&|]*$/i;
 const WRITE_SQL_RE = /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|ATTACH|PRAGMA|VACUUM)\b/i;
+// CI status job (see the header): the workflows that may have it, its id, its push and its one node command.
+const CI_STATUS_JOB = 'ci-status';
+const CI_STATUS_STEMS = new Set(['uptime', 'readiness', 'market-data-sync', 'deploy-site', 'deploy', 'deploy-staging', 'rollback']);
+const CI_STATUS_PUSH = 'git push origin HEAD:refs/heads/ci-status';
+const CI_STATUS_ACTIONS_RE = /^actions\/checkout@[0-9a-f]{40}$/;
+const ciStatusNode = (stem) => `node $GITHUB_WORKSPACE/.github/scripts/ci-status.mjs --dir $d --workflow ${stem}`;
 const STAGING = 'deploy-staging';
 const STAGING_CONFIG = 'wrangler.staging.jsonc';
 const STAGING_WORKER = 'ck-site-staging';
@@ -261,6 +279,35 @@ function checkConcurrency(c, expected) {
   if (c.group !== expected) return `concurrency group must be "${expected}" (found "${c.group}")`;
   if (c['cancel-in-progress'] !== false) return 'cancel-in-progress must be false';
   return null;
+}
+
+/** R12: the limits of a ci-status job (see the header). `otherJobs` are the workflow's other job ids. */
+function checkCiStatusJob(stem, job, otherJobs, bad) {
+  if (containsSecret(job)) bad('the ci-status job must not reference secrets');
+  if ('environment' in job) bad('the ci-status job must not use an environment', 'environment');
+  if ('outputs' in job) bad('the ci-status job must not have outputs', 'outputs');
+  if (job['continue-on-error'] !== true) bad('the ci-status job must set continue-on-error: true', 'continue-on-error');
+  const needs = typeof job.needs === 'string' ? [job.needs] : Array.isArray(job.needs) ? [...job.needs].map(String) : [];
+  if (!same(needs.sort(), [...otherJobs].sort())) bad(`the ci-status job must need exactly every other job: ${[...otherJobs].sort().join(', ')}`, 'needs');
+  if (typeof job.if !== 'string' || unwrapExpr(job.if) !== `${GUARD} && always()`) bad(`the ci-status job if must be exactly: ${GUARD} && always()`, 'if');
+  if (TOKEN_RE.test(JSON.stringify(job.env ?? {})) || TOKEN_RE.test(JSON.stringify(job.defaults ?? {}))) bad('the workflow token may appear only in the env of the push step', 'env');
+  const steps = Array.isArray(job.steps) ? job.steps : [];
+  steps.forEach((step, i) => {
+    if (!isObj(step)) return;
+    if ('uses' in step) {
+      if (!CI_STATUS_ACTIONS_RE.test(String(step.uses))) bad(`the ci-status job may use only actions/checkout: ${step.uses}`, 'steps', i, 'uses');
+      else if (step.with?.['persist-credentials'] !== false) bad('the ci-status job must check out with persist-credentials: false', 'steps', i, 'with');
+    }
+    const commands = step.run === undefined ? [] : prepRun(step.run).commands;
+    for (const c of commands) {
+      if (SNAPSHOT_TOOLS_RE.test(c)) bad(`the ci-status job must not run package managers, downloaders or wrangler: "${c}"`, 'steps', i, 'run');
+      if (/(^|[^\w.-])git\b.*\bpush\b/.test(c) && c !== CI_STATUS_PUSH) bad(`every git push must be exactly "${CI_STATUS_PUSH}": "${c}"`, 'steps', i, 'run');
+      if (/(^|[^\w.-])node(?=\s|$)/.test(c) && c !== ciStatusNode(stem)) bad(`node may run only as "${ciStatusNode(stem)}": "${c}"`, 'steps', i, 'run');
+    }
+    const pushStep = commands.includes(CI_STATUS_PUSH);
+    const { env, ...rest } = step;
+    if (TOKEN_RE.test(JSON.stringify(rest)) || (!pushStep && TOKEN_RE.test(JSON.stringify(env ?? {})))) bad('the workflow token may appear only in the env of the push step', 'steps', i);
+  });
 }
 
 /** R12: the limits of market-data-sync's snapshot job (see the header). `bad(message, ...path)` records a violation. */
@@ -466,7 +513,8 @@ export function analyse(fileName, src) {
     }
 
     // R17 (job level): the unattended environment and its D1-only token, nothing else.
-    if (stem === READINESS) {
+    const ciStatusJob = CI_STATUS_STEMS.has(stem) && id === CI_STATUS_JOB;
+    if (stem === READINESS && !ciStatusJob) {
       if (job.environment !== READINESS_ENV) add('R17', id, `readiness must use environment ${READINESS_ENV} (found ${JSON.stringify(job.environment ?? null)})`, J('environment'));
       const used = [...JSON.stringify(job).matchAll(/\bsecrets\s*\.\s*([A-Za-z0-9_]+)/g)].map((m) => m[1]);
       for (const name of new Set(used)) if (!READINESS_SECRETS.includes(name)) add('R17', id, `readiness may read only secrets ${READINESS_SECRETS.join(' and ')} (found ${name})`, J());
@@ -477,10 +525,13 @@ export function analyse(fileName, src) {
     const snapshotJob = stem === MARKET_SYNC && id === SNAPSHOT_JOB;
     if (snapshotJob) {
       if (!same(job.permissions, { contents: 'write' })) add('R5', id, `the snapshot job permissions must be exactly {contents: write}; found ${JSON.stringify(job.permissions ?? null)}`, J('permissions'));
+    } else if (ciStatusJob) {
+      if (!same(job.permissions, { contents: 'write' })) add('R5', id, `the ci-status job permissions must be exactly {contents: write}; found ${JSON.stringify(job.permissions ?? null)}`, J('permissions'));
     } else if ('permissions' in job && !same(job.permissions, {}) && !same(job.permissions, { contents: 'read' })) {
       add('R5', id, `job permissions must be {} or {contents: read}; found ${JSON.stringify(job.permissions)}`, J('permissions'));
     }
     if (snapshotJob) checkSnapshotJob(job, (m, ...p) => add('R12', id, m, J(...p)));
+    if (ciStatusJob) checkCiStatusJob(stem, job, Object.keys(jobs ?? {}).filter((k) => k !== id), (m, ...p) => add('R12', id, m, J(...p)));
     // R12: runner labels are static; self-hosted only for market-data-sync's UAE job, which must stay credential-free.
     const ro = job['runs-on'];
     const labels = typeof ro === 'string' ? [ro] : Array.isArray(ro) && ro.every((x) => typeof x === 'string') ? ro : null;
@@ -630,13 +681,13 @@ export function analyse(fileName, src) {
   }
 
   // R12 (workflow level)
-  const syncJobs = Object.keys(jobs ?? {}).sort();
+  const syncJobs = Object.keys(jobs ?? {}).filter((k) => k !== CI_STATUS_JOB).sort();
   if (stem === MARKET_SYNC && !same(syncJobs, [APPLY_JOB, UAE_JOB, GATE_JOB].sort()) && !same(syncJobs, [APPLY_JOB, UAE_JOB, GATE_JOB, SNAPSHOT_JOB].sort())) {
     add('R12', null, `market-data-sync jobs must be exactly ${GATE_JOB}, ${UAE_JOB}, ${APPLY_JOB} (and optionally ${SNAPSHOT_JOB}); found ${Object.keys(jobs ?? {}).join(', ')}`, ['jobs']);
   }
 
   // R17 (workflow level)
-  if (stem === READINESS && !same(Object.keys(jobs ?? {}), [READINESS_JOB])) {
+  if (stem === READINESS && !same(Object.keys(jobs ?? {}).filter((k) => k !== CI_STATUS_JOB), [READINESS_JOB])) {
     add('R17', null, `readiness jobs must be exactly ${READINESS_JOB}; found ${Object.keys(jobs ?? {}).join(', ')}`, ['jobs']);
   }
 
@@ -657,7 +708,7 @@ export function analyse(fileName, src) {
 
   // R11 (workflow level)
   if (stem === 'rollback') {
-    const ids = Object.keys(jobs ?? {}).sort();
+    const ids = Object.keys(jobs ?? {}).filter((k) => k !== CI_STATUS_JOB).sort();
     if (!same(ids, ['rollback-site', 'rollback-worker'])) add('R11', null, `jobs must be exactly rollback-worker, rollback-site; found ${ids.join(', ')}`, ['jobs']);
     const target = isObj(on) ? on.workflow_dispatch?.inputs?.target : undefined;
     if (!isObj(target) || target.type !== 'choice' || !same(target.options, ['ck-lead-worker', 'ck-site-web'])) {
