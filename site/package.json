@@ -14,15 +14,15 @@
     "freshness": "node scripts/freshness.mjs"
   },
   "dependencies": {
-    "@astrojs/sitemap": "^3.7.6",
-    "@fontsource-variable/inter": "^5.2.0",
-    "@fontsource/cormorant-garamond": "^5.2.0",
-    "astro": "^7.4.13",
-    "libphonenumber-js": "1.13.17"
+    "@astrojs/sitemap": "^3.7.7",
+    "@fontsource-variable/inter": "^5.3.1",
+    "@fontsource/cormorant-garamond": "^5.3.1",
+    "astro": "^7.4.14",
+    "libphonenumber-js": "1.13.18"
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.12",
-    "typescript": "^5.6.0",
+    "typescript": "^7.0.2",
     "wrangler": "4.168.0"
   },
   "overrides": {
