@@ -16,6 +16,9 @@ Each data file is the Worker's answer byte for byte, unchanged. Dubai year to da
 dubai.ytd (sales_bn, total_bn, mortgages_bn, as_of); the top 8 Dubai areas are in dubai.top8. Abu Dhabi year to date
 figures are in launches.json under abu_dhabi.
 
+When areas-ytd.json has backup_from (YYYY-MM), Data.Dubai's official feed was unavailable: the Dubai figures for that month
+onward come from Data Dubai (datadubai.ae), from Dubai Land Department open data, CC BY 4.0. Credit it when you reuse them.
+
 manifest.json holds the schema version, fetched_at (when the job read the Worker), the Worker's address, as_of (the
 date of the newest Dubai transaction data) with the as_of date of every source, and each file's endpoint and sha256.
 A commit is made only when a data file or this README changes, so fetched_at is the time of the last change, not of
