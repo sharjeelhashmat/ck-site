@@ -7,11 +7,16 @@
 //                                            (period 2026-YTD10, first_month 2026-01, last_month 2026-10)
 //   GET /market/area/<area_en>?period=...    the same figures for one DLD area (area guide pages; also period=ytd)
 //   GET /market/status                       last successful DLD and ADREC sync (the workflow's weekly gate reads it)
+// Two views (owner decision 2026-12-15): by default the year to date and /market/launches are the WEBSITE's monthly
+// copy (published on the 5th, publishMonthly below), so the site's figures change once a month. ?view=latest gives the
+// newest figures (the sync writes them twice a day): the market-data snapshot for posts reads that view, plus
+// ?period=mtd&view=latest (this month so far by area).
 // Quota protection (Workers Free: D1 reads are capped per day): the sync precomputes every response body into
 // market_cache in the same atomic import, so a request reads one row; live computation runs only when that row is
 // missing. On top, a per-isolate memo answers repeated 200s for 10 minutes without touching D1.
 import {
-  areaBodies, areasBody, cacheKey, launchesAbuDhabi, launchesDubai, parsePeriod, priorPeriod, YTD_ALIAS, ytdPeriod,
+  areaBodies, areasBody, cacheKey, lastCompleteMonth, launchesAbuDhabi, launchesDubai, MTD_ALIAS, mtdBody, parsePeriod, priorPeriod,
+  siteTargetMonth, YTD_ALIAS, ytdPeriod, ytdThrough,
   type AdrecPayload, type AreaSums, type MarketResult, type Period, type ProjectsPayload, type TotalsRow,
 } from './market-core';
 import { safeError } from './log';
@@ -88,8 +93,13 @@ async function latestYtd(db: D1Database): Promise<Period | null> {
   return asOf ? ytdPeriod(asOf) : null;
 }
 
-export async function marketAreas(db: D1Database, periodId: string | null): Promise<Served> {
+export async function marketAreas(db: D1Database, periodId: string | null, latest = false): Promise<Served> {
+  if (periodId === MTD_ALIAS) return latest ? liveMtd(db) : { status: 404, body: { ok: false, error: 'latest_view_only' } };
   if (periodId === YTD_ALIAS) {
+    if (!latest) {
+      const site = await cached(db, cacheKey.site.areas);
+      if (site !== null) return { status: 200, text: site };
+    }
     const hit = await cached(db, cacheKey.areas(YTD_ALIAS));
     if (hit !== null) return { status: 200, text: hit };
     const p = await latestYtd(db);
@@ -101,9 +111,15 @@ export async function marketAreas(db: D1Database, periodId: string | null): Prom
   return hit !== null ? { status: 200, text: hit } : liveAreas(db, p);
 }
 
-export async function marketArea(db: D1Database, areaEn: string, periodId: string | null): Promise<Served> {
+export async function marketArea(db: D1Database, areaEn: string, periodId: string | null, latest = false): Promise<Served> {
   if (periodId === YTD_ALIAS) {
     if (!areaEn || areaEn.length > 120) return { status: 404, body: { ok: false, error: 'not_found' } };
+    if (!latest) {
+      const site = await cached(db, cacheKey.site.area(areaEn));
+      if (site !== null) return { status: 200, text: site };
+      // Published this month without this area: no sales in the website's period.
+      if ((await cached(db, cacheKey.site.areas)) !== null) return { status: 404, body: { ok: false, error: 'not_found' } };
+    }
     const hit = await cached(db, cacheKey.area(YTD_ALIAS, areaEn));
     if (hit !== null) return { status: 200, text: hit };
     if ((await cached(db, cacheKey.areas(YTD_ALIAS))) !== null) return { status: 404, body: { ok: false, error: 'not_found' } };
@@ -128,11 +144,73 @@ async function latestStat<T>(db: D1Database, source: 'dld_projects' | 'adrec_ytd
 }
 
 
-export async function marketLaunches(db: D1Database): Promise<Served> {
+export async function marketLaunches(db: D1Database, latest = false): Promise<Served> {
+  if (!latest) {
+    const site = await cached(db, cacheKey.site.launches);
+    if (site !== null) return { status: 200, text: site };
+  }
   const hit = await cached(db, cacheKey.launches);
   if (hit !== null) return { status: 200, text: hit };
   const [d, a] = await Promise.all([latestStat<ProjectsPayload>(db, 'dld_projects'), latestStat<AdrecPayload>(db, 'adrec_ytd')]);
   return { status: 200, body: { dubai: launchesDubai(d), abu_dhabi: launchesAbuDhabi(a) } };
+}
+
+/** ?period=mtd&view=latest: the month of as_of so far, by area (posts only; the website never shows a part month). */
+async function liveMtd(db: D1Database): Promise<MarketResult> {
+  const asOf = await latestAsOf(db);
+  if (!asOf) return { status: 404, body: { ok: false, error: 'period_not_available' } };
+  const m = asOf.slice(0, 7);
+  const body = mtdBody(asOf, await areaSums(db, { id: `${m}-MTD`, firstMonth: m, lastMonth: m, endDate: asOf }));
+  if (!body) return { status: 404, body: { ok: false, error: 'period_not_available' } };
+  const from = await backupFrom(db);
+  return { status: 200, body: from && m >= from ? { ...(body as object), backup_from: from } : body };
+}
+
+export type PublishResult =
+  | { status: 'current' | 'published'; month: string }
+  | { status: 'waiting'; month: string; detail: string };
+
+/**
+ * The website's monthly update (owner decision 2026-12-15), run by the Worker's 30-minute cron. From the 5th 09:00 Dubai
+ * the website must show the year to date through the previous month. When it does not yet, and the data covers that
+ * whole month (as_of on or after its last day), this freezes the year to date, every area's year to date and
+ * /market/launches into market_cache site:* keys in one atomic batch; they stay unchanged until next month. A month that
+ * is not complete is never published: it waits (the monitor alerts) and is retried every 30 minutes.
+ * Dubai totals stop at the month's last day too, so nothing on the website moves inside a month.
+ */
+export async function publishMonthly(db: D1Database, now: Date): Promise<PublishResult> {
+  const target = siteTargetMonth(now);
+  const current = await cached(db, cacheKey.site.month);
+  if (current !== null && current >= target) return { status: 'current', month: current };
+  const asOf = await latestAsOf(db);
+  if (!asOf || lastCompleteMonth(asOf) < target) {
+    return { status: 'waiting', month: target, detail: `the data runs to ${asOf ?? 'nothing yet'}, so ${target} is not complete` };
+  }
+  const p = ytdThrough(target);
+  const [cur, prior, totals, from, launches] = await Promise.all([
+    areaSums(db, p), areaSums(db, priorPeriod(p)),
+    db.prepare('SELECT month, trans_group, value FROM dld_month_totals WHERE month >= ?1 AND month <= ?2').bind(p.firstMonth, p.lastMonth).all<TotalsRow>(),
+    backupFrom(db), marketLaunches(db, true),
+  ]);
+  const rows = (totals.results ?? []).map((r) => ({ ...r, value: Number(r.value) }));
+  const credit = (b: unknown) => (from && p.lastMonth >= from ? { ...(b as object), backup_from: from } : b);
+  const areas = areasBody(p, cur, prior, rows, p.endDate);
+  if (!areas) return { status: 'waiting', month: target, detail: `no Dubai sales recorded for ${p.id}` };
+  const entries: [string, string][] = [[cacheKey.site.areas, JSON.stringify(credit(areas))]];
+  for (const [area, b] of areaBodies(p, cur, prior, p.endDate)) entries.push([cacheKey.site.area(area), JSON.stringify(credit(b))]);
+  if (launches.status === 200) entries.push([cacheKey.site.launches, 'text' in launches ? launches.text : JSON.stringify(launches.body)]);
+  entries.push([cacheKey.site.month, target]); // last: the marker of a complete publish
+  const iso = now.toISOString();
+  // D1: at most 100 bound parameters per statement, so 30 rows (90 parameters) per INSERT; one atomic batch.
+  const stmts = [db.prepare("DELETE FROM market_cache WHERE key LIKE 'site:%'")];
+  for (let i = 0; i < entries.length; i += 30) {
+    const c = entries.slice(i, i + 30);
+    stmts.push(db.prepare(`INSERT INTO market_cache (key, body, computed_at) VALUES ${c.map((_, j) => `(?${j * 3 + 1}, ?${j * 3 + 2}, ?${j * 3 + 3})`).join(', ')}`)
+      .bind(...c.flatMap(([k, b]) => [k, b, iso])));
+  }
+  await db.batch(stmts);
+  clearMarketMemo();
+  return { status: 'published', month: target };
 }
 
 /**
@@ -156,6 +234,7 @@ export async function marketStatus(db: D1Database, v2 = false): Promise<MarketRe
          AND started_at > COALESCE((SELECT MAX(started_at) FROM market_sync_runs WHERE dld_status = 'written'), '')`,
     ).bind(DLD_QUOTA_MARKER).first<{ t: string | null }>();
     body.dld_quota_hit_at = q?.t ?? null;
+    body.site_month = await cached(db, cacheKey.site.month); // the month the website shows (null before the first publish)
   }
   return { status: 200, body };
 }
@@ -186,12 +265,13 @@ export function clearMarketMemo() {
 }
 
 /** The memo key for a request, or null when the input does not validate (those requests are never memoised). */
-function memoKey(pathname: string, period: string | null, area: string | null): string | null {
-  if (pathname === '/market/launches') return cacheKey.launches;
-  const id = period === YTD_ALIAS ? YTD_ALIAS : parsePeriod(period)?.id;
+function memoKey(pathname: string, period: string | null, area: string | null, latest: boolean): string | null {
+  const v = latest ? 'latest|' : 'site|';
+  if (pathname === '/market/launches') return v + cacheKey.launches;
+  const id = period === YTD_ALIAS || period === MTD_ALIAS ? period : parsePeriod(period)?.id;
   if (!id) return null;
-  if (pathname === '/market/areas') return cacheKey.areas(id);
-  if (area !== null && area !== '' && area.length <= 120) return cacheKey.area(id, area);
+  if (pathname === '/market/areas') return v + cacheKey.areas(id);
+  if (area !== null && area !== '' && area.length <= 120) return v + cacheKey.area(id, area);
   return null;
 }
 
@@ -210,16 +290,17 @@ export async function handleMarket(req: Request, url: URL, db: D1Database, corsO
   if (url.pathname.startsWith('/market/area/')) {
     try { area = decodeURIComponent(url.pathname.slice('/market/area/'.length)); } catch { area = ''; }
   }
-  const key = isStatus ? null : memoKey(url.pathname, period, area);
+  const latest = url.searchParams.get('view') === 'latest';
+  const key = isStatus ? null : memoKey(url.pathname, period, area, latest);
   const now = Date.now();
   const hit = key === null ? null : memoGet(key, now);
   if (hit !== null) return new Response(hit, { status: 200, headers });
   let out: Served;
   try {
     if (isStatus) out = await marketStatus(db, url.searchParams.get('v') === '2');
-    else if (url.pathname === '/market/launches') out = await marketLaunches(db);
-    else if (url.pathname === '/market/areas') out = await marketAreas(db, period);
-    else if (area !== null) out = await marketArea(db, area, period);
+    else if (url.pathname === '/market/launches') out = await marketLaunches(db, latest);
+    else if (url.pathname === '/market/areas') out = await marketAreas(db, period, latest);
+    else if (area !== null) out = await marketArea(db, area, period, latest);
     else out = { status: 404, body: { ok: false } };
   } catch (e) {
     // Tables not migrated yet, or D1 unavailable (including the Free plan's daily read limit): nothing to show, and

@@ -1,11 +1,11 @@
 # as: market-data-sync.yml
 name: market-data-sync
 # Weekly market-data sync (owner EXECUTE 2026-10-11; guard exception 2026-10-16; UAE runner 2026-10-16; weekly 2026-10-17).
-# The update is due every Monday (the week opens at 12:00 Dubai, before the 14:07 run, so a run GitHub fires early still
-# counts). The workflow fires twice a day (02:07 and 14:07 Dubai) and the gate job decides from the Worker's
-# /market/status whether this week's DLD sync is still missing; if not, only the snapshot check runs.
-# While the UAE PC is off, a dld job is always queued (GitHub drops a self-hosted job after 24 h in the queue; the next
-# 12-hourly run queues a fresh one), so the sync runs as soon as the PC is next on, with no time limit.
+# Owner decision 2026-12-15: posts and drafts always use the latest figures, the website changes once a month. So every
+# run (02:07 and 14:07 Dubai) refreshes the latest figures (apply, usually from the Data Dubai backup) and the snapshot
+# copies them for posts; the Worker itself publishes the website's monthly copy on the 5th (src/market.ts publishMonthly).
+# The UAE PC job (the official download) is queued once a week only, on Monday from 12:00 Dubai, and not while the API
+# key is refused for its quota this month (gate.ts decidePc), so an offline PC holds at most one run a week.
 # Owner rule 2026-12-12: no run may fail because of the PC. dld has continue-on-error, and it exits 0 when Data.Dubai
 # fails (its artifact carries the reasons), so an offline, sleeping or failing PC never fails the run: apply then writes
 # the Data Dubai backup (market-sync/backup.ts) on GitHub. Only when no fresh DLD data could be written at all does the
@@ -36,8 +36,8 @@ concurrency:
   group: market-data-sync
   cancel-in-progress: false
 jobs:
-  # Weekly gate: GitHub-hosted, no secrets, no install. run=true on a manual run, when this week's DLD sync (since the most
-  # recent Monday 14:07 Dubai) is missing, or when /market/status cannot be read (fail open).
+  # Gate: GitHub-hosted, no secrets, no install. run=true on every run (the latest figures are refreshed twice a day);
+  # pc=true only in the weekly PC window (Monday from 12:00 Dubai) without a quota refusal this month, or on a manual run.
   gate:
     if: github.ref == 'refs/heads/phase2-site'
     runs-on: ubuntu-24.04
@@ -199,8 +199,8 @@ jobs:
   # Nothing is committed when the data files and README are unchanged.
   # always(): when the UAE PC stays off, GitHub expires dld after 24 h and marks the run cancelled; apply still writes
   # (backup), and the snapshot must follow it, or the market-data copy (read by the Content task) stays behind.
-  # skipped (owner decision 2026-12-15): when the weekly gate is closed, every scheduled run still re-copies, so a copy
-  # that missed a save catches up within 12 hours. Nothing is committed when it is already current.
+  # skipped (owner decision 2026-12-15): if apply is ever skipped, the run still re-copies, so a copy that missed a save
+  # catches up within 12 hours. Nothing is committed when it is already current. It copies the LATEST view (for posts).
   snapshot:
     needs: apply
     if: github.ref == 'refs/heads/phase2-site' && always() && (needs.apply.result == 'success' || needs.apply.result == 'skipped')
@@ -233,7 +233,7 @@ jobs:
             2) echo "market-data does not exist yet: this run creates it as an orphan branch" ;;
             *) echo "could not read the market-data branch (git exit $rc)"; exit 1 ;;
           esac
-      # Waits out the Worker's 10 minute memo (only when apply just wrote D1), reads the three endpoints, checks each
+      # Waits out the Worker's 10 minute memo (only when apply just wrote D1), reads the four endpoints (latest view), checks each
       # exact shape and scans for credentials, then writes the files (or nothing, when unchanged). Logs shapes only.
       - name: Write snapshot
         env:

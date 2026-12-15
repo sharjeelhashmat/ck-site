@@ -167,7 +167,7 @@ const SNAPSHOT_ACTIONS_RE = /^actions\/(checkout|setup-node)@[0-9a-f]{40}$/;
 const SNAPSHOT_TOOLS_RE = /(^|[^\w.-])(npm|npx|yarn|pnpm|corepack|curl|wget|wrangler)(?=\s|$|[;&|)<>])/i;
 const TOKEN_RE = /\bgithub\s*\.\s*token\b|\bGITHUB_TOKEN\b/;
 const GATE_OPEN = "needs.gate.outputs.run == 'true'";
-// Also allowed for the UAE job (owner decision pending 2026-12-15): the gate's pc output too, so the PC job is not queued
+// Also allowed for the UAE job (owner decision 2026-12-15): the gate's pc output too, so the PC job is not queued
 // while Data.Dubai refuses the API key for its used-up quota (gate.ts decidePc); apply then uses the backup at once.
 const PC_OPEN = "needs.gate.outputs.pc == 'true'";
 // dld's only output: a first step, before checkout, that marks the job reached the UAE PC (apply tells "PC offline" from

@@ -3,7 +3,7 @@ import { outboundBlockers, readConfig, type Config } from './config';
 import { sha256Hex } from './hash';
 import { subscribe, unsubscribeFeedbackForm, validateFeedback, type NewsletterDeps } from './newsletter';
 import { processLead, type AlertPayload, type Deps, type LeadRow } from './pipeline';
-import { handleMarket } from './market';
+import { handleMarket, publishMonthly } from './market';
 import { MAX_PROFILE_BODY, saveProfile, type ProfileDeps } from './profile';
 import { sendEmail } from './send';
 import templatesJson from '../templates/lead-replies.v1.json';
@@ -335,6 +335,7 @@ export default {
         db: env.DB,
         kv: env.KV,
         siteUrl: MONITOR_SITE_URL,
+        publish: () => publishMonthly(env.DB, new Date()),
         alert: async (subject, text, key) => {
           if (outboundBlockers(cfg, 'alerts').length > 0) throw new Error('no_sender');
           return sendEmail(cfg.emailProvider, keys, cfg.senders.alerts, cfg.alertEmail, { stream: 'leads', to: cfg.alertEmail, toName: 'Sharjeel Hashmat', subject, text }, key);

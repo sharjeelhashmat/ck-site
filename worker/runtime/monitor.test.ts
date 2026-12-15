@@ -15,7 +15,7 @@ async function syncRun(id: string, finishedAt: string) {
     VALUES (?1, ?2, ?2, 1, 1, 'written_backup', 1)`).bind(id, finishedAt).run();
 }
 
-function deps(over: { now?: Date; site?: number | 'throw'; alertFails?: boolean } = {}) {
+function deps(over: { now?: Date; site?: number | 'throw'; alertFails?: boolean; publish?: 'waiting' | 'throw' } = {}) {
   const mails: { subject: string; key: string }[] = [];
   const fetched: string[] = [];
   const d: MonitorDeps = {
@@ -30,6 +30,10 @@ function deps(over: { now?: Date; site?: number | 'throw'; alertFails?: boolean 
     siteUrl: 'https://www.sharjeelhashmat.com/',
     alert: async (subject, _text, key) => { if (over.alertFails) throw new Error('no_email_key'); mails.push({ subject, key }); return {}; },
     sleep: async () => {},
+    publish: async () => {
+      if (over.publish === 'throw') throw new Error('d1 down');
+      return over.publish === 'waiting' ? { status: 'waiting', month: '2026-11', detail: 'the data runs to 2026-11-29, so 2026-11 is not complete' } : { status: 'current', month: '2026-11' };
+    },
   };
   return { d, mails, fetched };
 }
@@ -61,16 +65,16 @@ describe('first run after the deploy', () => {
 
 describe('health monitor checks', () => {
   it('all healthy: no email, no state written', async () => {
-    await syncRun('r1', daysAgo(2));
+    await syncRun('r1', daysAgo(1));
     const { d, mails } = deps();
     const r = await runMonitor(d);
-    expect(r.checks.map((c) => [c.name, c.ok])).toEqual([['site', true], ['market', true]]);
+    expect(r.checks.map((c) => [c.name, c.ok])).toEqual([['site', true], ['market', true], ['publish', true]]);
     expect(mails).toEqual([]);
     expect(JSON.parse((await cf.KV.get(MONITOR_STATE_KEY))!)).toEqual({ started_at: '2026-12-15T00:07:00.000Z' }); // untouched
   });
 
   it('site: 3 attempts, then fails with the last status', async () => {
-    await syncRun('r1', daysAgo(2));
+    await syncRun('r1', daysAgo(1));
     const { d, fetched } = deps({ site: 503 });
     const r = await runMonitor(d);
     expect(fetched).toHaveLength(3);
@@ -78,18 +82,36 @@ describe('health monitor checks', () => {
     expect(r.checks[0]!.detail).toMatch(/HTTP 503/);
   });
 
-  it('market: stale after 8 days, and no write at all is a failure', async () => {
-    await syncRun('r1', daysAgo(8.5));
+  it('market: the latest figures are stale after 3 days, and no write at all is a failure', async () => {
+    await syncRun('r1', daysAgo(3.5));
     expect((await runMonitor(deps().d)).checks[1]).toMatchObject({ name: 'market', ok: false });
     await cf.DB.exec('DELETE FROM market_sync_runs');
     await cf.KV.delete(MONITOR_STATE_KEY);
     expect((await runMonitor(deps().d)).checks[1]!.detail).toMatch(/no successful/);
   });
+
+  it('market: Abu Dhabi stale after 8 days even while Dubai is fresh', async () => {
+    await cf.DB.prepare(`INSERT INTO market_sync_runs (run_id, started_at, finished_at, ok, dld_written, dld_status, adrec_ok)
+      VALUES ('d1', ?1, ?1, 1, 1, 'written_backup', 0), ('a1', ?2, ?2, 1, 0, 'failed', 1)`).bind(daysAgo(1), daysAgo(8.5)).run();
+    const c = (await runMonitor(deps().d)).checks[1]!;
+    expect([c.ok, c.detail]).toEqual([false, expect.stringMatching(/Abu Dhabi figures are stale/)]);
+  });
+
+  it('publish: a month that is not complete on the 5th alerts (it is never published part-way); an error alerts too', async () => {
+    await syncRun('r1', daysAgo(1));
+    const w = deps({ publish: 'waiting' });
+    const r = await runMonitor(w.d);
+    expect(r.checks[2]).toMatchObject({ name: 'publish', ok: false });
+    expect(r.checks[2]!.detail).toMatch(/2026-11 is not complete.*a part month is never published/);
+    expect(w.mails.map((m) => m.subject)).toEqual(['ALERT: Monthly website update check failed']);
+    await cf.KV.put(MONITOR_STATE_KEY, JSON.stringify({ started_at: '2026-12-15T00:07:00.000Z' }));
+    expect((await runMonitor(deps({ publish: 'throw' }).d)).checks[2]!.detail).toMatch(/the monthly update failed \(d1 down\)/);
+  });
 });
 
 describe('alert timing', () => {
   it('one email when a check starts failing, none on the next run, a reminder after 24 h, one on recovery', async () => {
-    await syncRun('r1', daysAgo(2));
+    await syncRun('r1', daysAgo(1));
     const a = deps({ site: 500 });
     await runMonitor(a.d);
     expect(a.mails.map((m) => m.subject)).toEqual(['ALERT: Website check failed']);
@@ -113,7 +135,7 @@ describe('alert timing', () => {
   });
 
   it('a new failure after recovery alerts again at once', async () => {
-    await syncRun('r1', daysAgo(2));
+    await syncRun('r1', daysAgo(1));
     await runMonitor(deps({ site: 500 }).d);
     await runMonitor(deps({ now: at(1) }).d);
     const again = deps({ site: 'throw', now: at(2) });
@@ -122,7 +144,7 @@ describe('alert timing', () => {
   });
 
   it('a failure that recovers before any email was sent sends no recovery email', async () => {
-    await syncRun('r1', daysAgo(2));
+    await syncRun('r1', daysAgo(1));
     await runMonitor(deps({ site: 500, alertFails: true }).d);
     const ok = deps({ now: at(0.5) });
     await runMonitor(ok.d);
@@ -149,7 +171,7 @@ describe('alert timing', () => {
 
 describe('scheduled handler', () => {
   it('the monitor cron runs the monitor, not retention', async () => {
-    await syncRun('r1', daysAgo(2));
+    await syncRun('r1', daysAgo(1));
     await cf.DB.exec('DELETE FROM retention_runs');
     const waits: Promise<unknown>[] = [];
     // No real network in tests: the global fetch is stubbed for this run (the site check then passes).
