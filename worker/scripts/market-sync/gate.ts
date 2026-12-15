@@ -3,7 +3,7 @@
 // secrets, straight from Node (no npm install):  node scripts/market-sync/gate.ts
 //
 // run=true when: the run was started by hand (workflow_dispatch); or the last successful DLD sync is missing or older
-// than the most recent Monday 14:07 Dubai that is <= now; or /market/status cannot be read or is invalid (fail open).
+// than the most recent Monday 12:00 Dubai that is <= now (before the 14:07 run, so a run GitHub fires early still counts); or /market/status cannot be read or is invalid (fail open).
 // Otherwise run=false and nothing else in the workflow runs (no download).
 //
 // Self-contained on purpose (no imports), so Node can run it without dependencies.
@@ -14,11 +14,12 @@ export const STATUS_URL = 'https://ck-lead-worker.sharjeelhashmat.workers.dev/ma
 const DUBAI_OFFSET_MS = 4 * 3600_000; // Asia/Dubai is UTC+4 all year (no daylight saving)
 const WEEK_MS = 7 * 86_400_000;
 
-/** The most recent Monday 14:07 in Dubai that is at or before `now`, as a UTC instant. */
+/** The most recent Monday 12:00 in Dubai that is at or before `now`, as a UTC instant. 12:00, not 14:07: GitHub sometimes
+ * fires the 14:07 run early (09:57 UTC on 14 Dec 2026), and that run must still open the week. */
 export function weeklyCutoff(now: Date): Date {
   const local = new Date(now.getTime() + DUBAI_OFFSET_MS); // Dubai wall clock, read with getUTC*
   const daysSinceMonday = (local.getUTCDay() + 6) % 7;
-  const mondayLocal = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate() - daysSinceMonday, 14, 7, 0, 0);
+  const mondayLocal = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate() - daysSinceMonday, 12, 0, 0, 0);
   let cutoff = mondayLocal - DUBAI_OFFSET_MS;
   if (cutoff > now.getTime()) cutoff -= WEEK_MS;
   return new Date(cutoff);
