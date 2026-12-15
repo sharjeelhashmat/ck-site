@@ -1,22 +1,22 @@
-// The weekly gate (worker/scripts/market-sync/gate.ts): Monday 14:07 Dubai cutoff maths, the decision, and fail-open.
+// The weekly gate (worker/scripts/market-sync/gate.ts): Monday 12:00 Dubai cutoff maths, the decision, and fail-open.
 import { describe, expect, it } from 'vitest';
 import { decide, parseStatus, readStatus, STATUS_URL, weeklyCutoff } from '../scripts/market-sync/gate';
 
-// Monday 19 Oct 2026, 14:07 Dubai = 10:07 UTC. The Monday before is 12 Oct.
-const MON = '2026-10-19T10:07:00.000Z';
-const PREV_MON = '2026-10-12T10:07:00.000Z';
+// Monday 19 Oct 2026, 12:00 Dubai = 08:00 UTC. The Monday before is 12 Oct.
+const MON = '2026-10-19T08:00:00.000Z';
+const PREV_MON = '2026-10-12T08:00:00.000Z';
 const at = (iso: string) => new Date(iso);
 const status = (dld: string | null, adrec: string | null = dld) => ({ dld_synced_at: dld, adrec_synced_at: adrec });
 
-describe('weekly cutoff: the most recent Monday 14:07 Dubai at or before now', () => {
-  it('just before and just after Monday 14:07 Dubai', () => {
-    expect(weeklyCutoff(at('2026-10-19T10:06:59.999Z')).toISOString()).toBe(PREV_MON);
-    expect(weeklyCutoff(at('2026-10-19T10:07:00.000Z')).toISOString()).toBe(MON);
-    expect(weeklyCutoff(at('2026-10-19T10:07:00.001Z')).toISOString()).toBe(MON);
+describe('weekly cutoff: the most recent Monday 12:00 Dubai at or before now', () => {
+  it('just before and just after Monday 12:00 Dubai', () => {
+    expect(weeklyCutoff(at('2026-10-19T07:59:59.999Z')).toISOString()).toBe(PREV_MON);
+    expect(weeklyCutoff(at('2026-10-19T08:00:00.000Z')).toISOString()).toBe(MON);
+    expect(weeklyCutoff(at('2026-10-19T08:00:00.001Z')).toISOString()).toBe(MON);
   });
 
-  it('Monday 14:06 Dubai, and the Monday 02:07 run, still belong to last week', () => {
-    expect(weeklyCutoff(at('2026-10-19T10:06:00Z')).toISOString()).toBe(PREV_MON);
+  it('Monday 11:59 Dubai, and the Monday 02:07 run, still belong to last week', () => {
+    expect(weeklyCutoff(at('2026-10-19T07:59:00Z')).toISOString()).toBe(PREV_MON);
     expect(weeklyCutoff(at('2026-10-18T22:07:00Z')).toISOString()).toBe(PREV_MON); // Mon 02:07 Dubai, still Sunday in UTC
   });
 
@@ -28,8 +28,8 @@ describe('weekly cutoff: the most recent Monday 14:07 Dubai at or before now', (
 
   it('Tuesday and later in the week, across a month end', () => {
     expect(weeklyCutoff(at('2026-10-20T10:07:00Z')).toISOString()).toBe(MON);
-    expect(weeklyCutoff(at('2026-11-02T10:07:00Z')).toISOString()).toBe('2026-11-02T10:07:00.000Z');
-    expect(weeklyCutoff(at('2026-11-01T12:00:00Z')).toISOString()).toBe('2026-10-26T10:07:00.000Z');
+    expect(weeklyCutoff(at('2026-11-02T10:07:00Z')).toISOString()).toBe('2026-11-02T08:00:00.000Z');
+    expect(weeklyCutoff(at('2026-11-01T12:00:00Z')).toISOString()).toBe('2026-10-26T08:00:00.000Z');
   });
 });
 
@@ -38,15 +38,16 @@ describe('decision', () => {
 
   it('a week with a successful sync does not run again (every later 02:07 / 14:07 run that week is a no-op)', () => {
     const synced = status('2026-10-19T11:00:00.000Z'); // Mon 15:00 Dubai
-    for (const now of ['2026-10-19T22:07:00Z', '2026-10-20T10:07:00Z', '2026-10-23T22:07:00Z', '2026-10-25T22:07:00Z', '2026-10-26T10:06:00Z']) {
+    for (const now of ['2026-10-19T22:07:00Z', '2026-10-20T10:07:00Z', '2026-10-23T22:07:00Z', '2026-10-25T22:07:00Z', '2026-10-26T07:59:00Z']) {
       expect(sched(now, synced).run, now).toBe(false);
     }
-    expect(sched('2026-10-26T10:07:00Z', synced).run).toBe(true); // the next Monday 14:07 Dubai
+    expect(sched('2026-10-26T10:07:00Z', synced).run).toBe(true); // the next Monday 14:07 Dubai run
   });
 
-  it('runs at Monday 14:07 Dubai, not at Monday 14:06 or on Sunday, when last week was synced', () => {
+  it('runs at the Monday 14:07 Dubai run, even when GitHub fires it early, not before 12:00 or on Sunday, when last week was synced', () => {
     const lastWeek = status('2026-10-12T11:00:00.000Z');
-    expect(sched('2026-10-19T10:06:00Z', lastWeek).run).toBe(false);
+    expect(sched('2026-10-19T07:59:00Z', lastWeek).run).toBe(false);
+    expect(sched('2026-10-19T09:57:00Z', lastWeek).run).toBe(true); // GitHub fired the 14:07 run 10 min early (14 Dec 2026)
     expect(sched('2026-10-18T08:00:00Z', lastWeek).run).toBe(false);
     expect(sched('2026-10-19T10:07:00Z', lastWeek).run).toBe(true);
   });
