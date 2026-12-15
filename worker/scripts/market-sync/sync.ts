@@ -571,7 +571,10 @@ export async function runApply(ctx: Ctx, dld: ValidDld) {
     if (!res.ok) throw new Error(`adrec: ${safeUrl(ADREC_URL)} returned HTTP ${res.status}`);
     adrec = parseAdrec(await res.json(), Number(dubaiDate(started).slice(0, 4)));
   } catch (e) {
-    errors.push(message(e));
+    // Apply runs twice a day (owner decision 2026-12-15), so a passing ADREC outage would email twice a day: when Dubai
+    // figures were written it is a note, and the Worker's health monitor alerts once ADREC is 8 days stale.
+    if (tx) notes.push(`${message(e)} (Abu Dhabi figures kept from the last good read)`);
+    else errors.push(message(e));
   }
   const finished = ctx.now();
   const sql = buildSql({ runId, startedAt: started.toISOString(), finishedAt: finished.toISOString(), dld: tx, rowsTotal, rowsBad, projects: dld.projects, adrec, errors, notes, uuid: ctx.uuid, dldWaiting: waiting });

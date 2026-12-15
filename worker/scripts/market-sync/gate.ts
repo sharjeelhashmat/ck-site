@@ -2,10 +2,11 @@
 // (02:07 and 14:07 Dubai); this decides whether that run does anything. It runs on a GitHub-hosted runner with no
 // secrets, straight from Node (no npm install):  node scripts/market-sync/gate.ts
 //
-// run=true when: the run was started by hand (workflow_dispatch); or the last successful DLD sync is missing or older
-// than the most recent Monday 12:00 Dubai that is <= now (before the 14:07 run, so a run GitHub fires early still counts); or /market/status cannot be read or is invalid (fail open).
-// Otherwise run=false and nothing else in the workflow runs (no download). pc (see decidePc) says whether the UAE PC job
-// is queued in an open week.
+// Owner decision 2026-12-15 (monthly website, latest figures for posts): run=true on EVERY run, so apply refreshes the
+// latest figures twice a day from the backup and the snapshot copies them for posts. The website's figures change only
+// once a month regardless (the Worker publishes them on the 5th). pc (decidePc) says whether the UAE PC job (the
+// official Data.Dubai download, which can hold the run for up to 24 h while the PC is off) is queued: once a week, on
+// Monday from 12:00 Dubai, never while the API key is refused for its quota this month, and always on a manual run.
 //
 // Self-contained on purpose (no imports), so Node can run it without dependencies.
 import { appendFileSync } from 'node:fs';
@@ -44,25 +45,27 @@ export function parseStatus(body: unknown, now: Date): Status | null {
   return o as unknown as Status;
 }
 
-export function decide(input: { event: string; now: Date; status: Status | null }): { run: boolean; reason: string } {
-  const cutoff = weeklyCutoff(input.now);
-  if (input.event === 'workflow_dispatch') return { run: true, reason: 'started by hand (workflow_dispatch)' };
-  if (!input.status) return { run: true, reason: '/market/status unreachable or invalid: running anyway (fail open)' };
-  const last = input.status.dld_synced_at;
-  if (!last) return { run: true, reason: 'no successful DLD sync recorded yet' };
-  if (Date.parse(last) < cutoff.getTime()) return { run: true, reason: `last DLD sync ${last} is before this week's cutoff ${cutoff.toISOString()}` };
-  return { run: false, reason: `already synced this week (${last} >= cutoff ${cutoff.toISOString()})` };
+/** Every run refreshes the latest figures (posts read them; the website is published monthly by the Worker). */
+export function decide(input: { event: string }): { run: boolean; reason: string } {
+  return { run: true, reason: input.event === 'workflow_dispatch' ? 'started by hand (workflow_dispatch)' : 'every run refreshes the latest figures' };
+}
+
+/** True from Monday 12:00 to Monday 23:59 Dubai: the one window a week in which a scheduled run queues the UAE PC job. */
+export function inPcWindow(now: Date): boolean {
+  const local = new Date(now.getTime() + DUBAI_OFFSET_MS); // Dubai wall clock, read with getUTC*
+  return local.getUTCDay() === 1 && local.getUTCHours() >= 12;
 }
 
 /**
  * pc=false (the UAE PC job is not queued) on a scheduled run while Data.Dubai has refused the API key for its used-up
  * quota this calendar month (Dubai time): that job can only fail then, and when the PC is off it holds the run (and the
- * backup) for up to 24 hours in GitHub's queue. It is tried again on the first open week of each month (the quota looked
- * monthly: it did not reset at midnight, 9 Dec 2026) and on every manual run. Anything unclear: pc=true (today's
- * behaviour). The field comes from /market/status?v=2 (dld_quota_hit_at); a Worker without it reads as null.
+ * backup) for up to 24 hours in GitHub's queue. Outside the weekly window (inPcWindow) it is never queued. It is tried
+ * again in the first window of each month (the quota looked monthly: it did not reset at midnight, 9 Dec 2026) and on
+ * every manual run. A quota record that cannot be read counts as none (pc=true in the window). The field comes from /market/status?v=2 (dld_quota_hit_at); a Worker without it reads as null.
  */
 export function decidePc(input: { event: string; now: Date; quotaHitAt: string | null }): { pc: boolean; reason: string } {
   if (input.event === 'workflow_dispatch') return { pc: true, reason: 'manual run: the UAE PC job always runs' };
+  if (!inPcWindow(input.now)) return { pc: false, reason: 'not the weekly PC window (Monday from 12:00 Dubai): the backup refreshes the figures' };
   if (!input.quotaHitAt) return { pc: true, reason: 'no Data.Dubai quota refusal on record' };
   const local = new Date(input.now.getTime() + DUBAI_OFFSET_MS);
   const monthStart = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), 1) - DUBAI_OFFSET_MS;
@@ -103,10 +106,8 @@ export async function readStatus(fetchImpl: typeof fetch, now: Date): Promise<St
 async function main(): Promise<void> {
   const now = new Date();
   const event = process.env.EVENT_NAME ?? '';
-  const status = event === 'workflow_dispatch' ? null : await readStatus(fetch, now);
-  const d = decide({ event, now, status });
-  const p = !d.run ? { pc: true, reason: 'not checked (the gate is closed, no PC job this run)' }
-    : decidePc({ event, now, quotaHitAt: event === 'workflow_dispatch' ? null : await readQuotaHit(fetch, now) });
+  const d = decide({ event });
+  const p = decidePc({ event, now, quotaHitAt: event === 'workflow_dispatch' || !inPcWindow(now) ? null : await readQuotaHit(fetch, now) });
   console.log(`run=${d.run}: ${d.reason}`);
   console.log(`pc=${p.pc}: ${p.reason}`);
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `run=${d.run}\npc=${p.pc}\n`);
@@ -117,6 +118,6 @@ if (process.argv[1] && /gate\.ts$/.test(process.argv[1])) {
   main().catch((e) => {
     // Never block the weekly update on the gate itself: fail open.
     console.log(`run=true: gate error (${e instanceof Error ? e.message : 'unknown'}), running anyway`);
-    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, 'run=true\npc=true\n');
+    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, 'run=true\npc=false\n');
   });
 }

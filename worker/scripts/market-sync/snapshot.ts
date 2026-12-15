@@ -2,12 +2,15 @@
 // The Content task's sandbox cannot reach the Worker but can read raw.githubusercontent.com, so after a successful D1
 // sync this copies the Worker's public read-only /market answers, unchanged, into the orphan branch market-data:
 //   data/market/status.json      GET /market/status
-//   data/market/areas-ytd.json   GET /market/areas?period=ytd   (Dubai year to date totals in dubai.ytd, top 8 areas)
-//   data/market/launches.json    GET /market/launches            (Dubai projects, Abu Dhabi year to date)
+//   data/market/areas-ytd.json   GET /market/areas?period=ytd&view=latest   (Dubai year to date totals in dubai.ytd, top 8 areas)
+//   data/market/areas-mtd.json   GET /market/areas?period=mtd&view=latest   (this month so far, top 8 areas)
+//   data/market/launches.json    GET /market/launches?view=latest            (Dubai projects, Abu Dhabi year to date)
+// view=latest (owner decision 2026-12-15): posts and drafts always use the newest figures, refreshed twice a day; the
+// website's own figures are the Worker's monthly copy (published on the 5th) and are not what this branch holds.
 //   data/market/manifest.json    schema, fetched_at, the Worker, the as_of dates, each file's endpoint and sha256
 //   README.md
 // Every answer is checked against its exact shape and scanned for anything that looks like a credential before a single
-// file is written; one bad answer writes nothing and fails the step. When the three data files and the README are byte
+// file is written; one bad answer writes nothing and fails the step. When the data files and the README are byte
 // for byte what the branch already holds, nothing is written (so fetched_at alone never makes a commit).
 // Plain Node, no secrets, no install (the job may not run npm, curl or wrangler):
 //   node scripts/market-sync/snapshot.ts --out <market-data checkout> [--wait-seconds N]
@@ -137,10 +140,40 @@ export const checkLaunches: Check = (body) => {
   return out;
 };
 
+/** /market/areas?period=mtd&view=latest: this month so far (no change against last year: a part month). */
+export const checkMtd: Check = (body) => {
+  const out: string[] = [];
+  if (!isObj(body)) return ['mtd: not an object'];
+  keys(body, ['month', 'as_of', 'partial', 'dubai'], ['backup_from'], 'mtd', out);
+  if ('backup_from' in body) field(typeof body.backup_from === 'string' && MONTH_RE.test(body.backup_from), 'mtd.backup_from', out);
+  field(typeof body.month === 'string' && MONTH_RE.test(body.month), 'mtd.month', out);
+  field(date(body.as_of), 'mtd.as_of', out);
+  field(typeof body.partial === 'boolean', 'mtd.partial', out);
+  const d = body.dubai;
+  if (!isObj(d)) return [...out, 'mtd.dubai: not an object'];
+  keys(d, ['top8', 'total_res_bn'], [], 'mtd.dubai', out);
+  field(pos(d.total_res_bn), 'mtd.dubai.total_res_bn', out);
+  if (!Array.isArray(d.top8) || d.top8.length < 1 || d.top8.length > 8) return [...out, 'mtd.dubai.top8: not a list of 1 to 8 areas'];
+  d.top8.forEach((a: unknown, i: number) => {
+    const at = `mtd.dubai.top8[${i}]`;
+    if (!isObj(a)) return void out.push(`${at}: not an object`);
+    keys(a, ['rank', 'area_en', 'label', 'value_bn', 'share_pct', 'offplan_pct', 'sales_count'], [], at, out);
+    field(a.rank === i + 1, `${at}.rank`, out);
+    field(text(a.area_en), `${at}.area_en`, out);
+    field(a.label === null || text(a.label), `${at}.label`, out);
+    field(pos(a.value_bn), `${at}.value_bn`, out);
+    field(nonNeg(a.share_pct) && (a.share_pct as number) <= 100, `${at}.share_pct`, out);
+    field(nonNeg(a.offplan_pct) && (a.offplan_pct as number) <= 100, `${at}.offplan_pct`, out);
+    field(int(a.sales_count, 0), `${at}.sales_count`, out);
+  });
+  return out;
+};
+
 export const ENDPOINTS: readonly Endpoint[] = [
   { file: 'status.json', path: '/market/status', check: checkStatus },
-  { file: 'areas-ytd.json', path: '/market/areas?period=ytd', check: checkAreas },
-  { file: 'launches.json', path: '/market/launches', check: checkLaunches },
+  { file: 'areas-ytd.json', path: '/market/areas?period=ytd&view=latest', check: checkAreas },
+  { file: 'areas-mtd.json', path: '/market/areas?period=mtd&view=latest', check: checkMtd },
+  { file: 'launches.json', path: '/market/launches?view=latest', check: checkLaunches },
 ];
 
 // ---- No secrets ----------------------------------------------------------------------------------------------------
@@ -171,8 +204,9 @@ export function findSecrets(textIn: string, env: Record<string, string | undefin
 export const README = `# market-data
 
 Snapshots of the public, read-only market answers of the site's Worker (${WORKER}).
-The snapshot job of .github/workflows/market-data-sync.yml on phase2-site writes them after each successful weekly
-sync. This is an orphan branch: it shares no history with the site and holds only this README and data/market/*.json.
+The snapshot job of .github/workflows/market-data-sync.yml on phase2-site writes them after every sync (twice a day).
+These are the LATEST figures, for posts and drafts. The website shows its own monthly copy, published on the 5th of each
+month for the previous month, so the site's figures can be older than these. This is an orphan branch: it shares no history with the site and holds only this README and data/market/*.json.
 Do not edit it by hand; the next snapshot replaces every file.
 
 | File | Worker endpoint | Raw URL |
@@ -182,7 +216,8 @@ ${ENDPOINTS.map((e) => `| data/market/${e.file} | GET ${e.path} | ${REPO_RAW}/da
 
 Each data file is the Worker's answer byte for byte, unchanged. Dubai year to date totals are in areas-ytd.json under
 dubai.ytd (sales_bn, total_bn, mortgages_bn, as_of); the top 8 Dubai areas are in dubai.top8. Abu Dhabi year to date
-figures are in launches.json under abu_dhabi.
+figures are in launches.json under abu_dhabi. This month so far, by area, is in areas-mtd.json (partial is true until
+the month is complete; it has no change against last year, because a part month is not comparable with a whole one).
 
 When areas-ytd.json has backup_from (YYYY-MM), Data.Dubai's official feed was unavailable: the Dubai figures for that month
 onward come from Data Dubai (datadubai.ae), from Dubai Land Department open data, CC BY 4.0. Credit it when you reuse them.

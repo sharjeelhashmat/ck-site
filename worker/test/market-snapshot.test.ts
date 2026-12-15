@@ -4,9 +4,9 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { areasBody, launchesAbuDhabi, launchesDubai, parsePeriod } from '../src/market-core';
+import { areasBody, launchesAbuDhabi, launchesDubai, mtdBody, parsePeriod } from '../src/market-core';
 import {
-  checkAreas, checkLaunches, checkStatus, ENDPOINTS, fetchAll, findSecrets, README, REPO_RAW, shapeOf, WORKER, writeSnapshot, type Fetched,
+  checkAreas, checkLaunches, checkMtd, checkStatus, ENDPOINTS, fetchAll, findSecrets, README, REPO_RAW, shapeOf, WORKER, writeSnapshot, type Fetched,
 } from '../scripts/market-sync/snapshot';
 
 const NOW = new Date('2026-11-20T10:30:00.000Z');
@@ -31,7 +31,11 @@ const LAUNCHES = {
     source_label: 'Abu Dhabi Real Estate Centre (ADREC), published year-to-date figures', source_url: 'https://adrec.gov.ae/en',
   },
 };
-const BODIES: Record<string, unknown> = { '/market/status': STATUS, '/market/areas?period=ytd': AREAS, '/market/launches': LAUNCHES };
+const MTD = {
+  month: '2026-11', as_of: '2026-11-16', partial: true,
+  dubai: { top8: [{ rank: 1, area_en: 'Madinat Al Mataar', label: 'Dubai South', value_bn: 1.2, share_pct: 8.1, offplan_pct: 95.2, sales_count: 410 }], total_res_bn: 14.8 },
+};
+const BODIES: Record<string, unknown> = { '/market/status': STATUS, '/market/areas?period=ytd&view=latest': AREAS, '/market/areas?period=mtd&view=latest': MTD, '/market/launches?view=latest': LAUNCHES };
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
 const items = (over: Record<string, unknown> = {}): Fetched[] =>
   ENDPOINTS.map((e) => { const body = e.path in over ? over[e.path] : BODIES[e.path]; return { file: e.file, path: e.path, body, text: JSON.stringify(body) }; });
@@ -42,10 +46,11 @@ afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, f
 const walk = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((f) => (f.isDirectory() ? walk(join(d, f.name)).map((p) => join(f.name, p)) : [f.name]));
 
 describe('schema', () => {
-  it('the three fixed endpoints, on the production Worker, and the raw URLs on the market-data branch', () => {
+  it('the four fixed endpoints (the latest view), on the production Worker, and the raw URLs on the market-data branch', () => {
     expect(WORKER).toBe('https://ck-lead-worker.sharjeelhashmat.workers.dev');
     expect(ENDPOINTS.map((e) => [e.file, e.path])).toEqual([
-      ['status.json', '/market/status'], ['areas-ytd.json', '/market/areas?period=ytd'], ['launches.json', '/market/launches'],
+      ['status.json', '/market/status'], ['areas-ytd.json', '/market/areas?period=ytd&view=latest'], ['areas-mtd.json', '/market/areas?period=mtd&view=latest'],
+      ['launches.json', '/market/launches?view=latest'],
     ]);
     expect(REPO_RAW).toBe('https://raw.githubusercontent.com/sharjeelhashmat/ck-site/market-data');
   });
@@ -53,6 +58,10 @@ describe('schema', () => {
   it('the live shapes pass', () => {
     expect(checkStatus(STATUS, NOW)).toEqual([]);
     expect(checkAreas(AREAS, NOW)).toEqual([]);
+    expect(checkMtd(MTD, NOW)).toEqual([]);
+    expect(checkMtd({ ...MTD, backup_from: '2026-11' }, NOW)).toEqual([]);
+    expect(checkMtd({ ...MTD, extra: 1 }, NOW)).not.toEqual([]);
+    expect(checkMtd({ ...MTD, dubai: { ...MTD.dubai, top8: [{ ...MTD.dubai.top8[0], change_pct: 3 }] } }, NOW)).not.toEqual([]);
     expect(checkLaunches(LAUNCHES, NOW)).toEqual([]);
     const noPipeline = clone(LAUNCHES) as any;
     delete noPipeline.dubai.pipeline_units;
@@ -66,6 +75,7 @@ describe('schema', () => {
     const prior = [{ area_en: 'Business Bay', value: 2e9, count: 8, offplan: 2 }];
     const totals = [{ month: '2026-03', trans_group: 'Sales', value: 5e9 }, { month: '2026-03', trans_group: 'Mortgages', value: 1e9 }];
     expect(checkAreas(areasBody(p, current, prior, totals, '2026-11-16'), NOW)).toEqual([]);
+    expect(checkMtd(mtdBody('2026-12-14', current), NOW)).toEqual([]);
     const launches = {
       dubai: launchesDubai({ payload: { new_projects_90d: 3, top_areas_90d: [{ area_en: 'Business Bay', count: 2 }], active_projects: 9, as_of: '2026-11-01' }, as_of: '2026-11-01' }),
       abu_dhabi: launchesAbuDhabi({ payload: { transaction_value_aed: 2e9, sales_value_aed: 1e9, mortgage_value_aed: 5e8, year: 2026 }, as_of: '2026-11-18' }),
@@ -99,7 +109,7 @@ describe('schema', () => {
 
   it('a bad answer writes nothing at all, not even the good files', () => {
     const d = tmp();
-    const r = writeSnapshot(d, items({ '/market/launches': { dubai: null, abu_dhabi: null } }), NOW, {});
+    const r = writeSnapshot(d, items({ '/market/launches?view=latest': { dubai: null, abu_dhabi: null } }), NOW, {});
     expect(r.changed).toBe(false);
     expect(r.problems.length).toBeGreaterThan(0);
     expect(walk(d)).toEqual([]);
@@ -109,8 +119,8 @@ describe('schema', () => {
     const d = tmp();
     const it = items();
     const r = writeSnapshot(d, it, NOW, {});
-    expect(r).toEqual({ changed: true, problems: [], files: ['data/market/status.json', 'data/market/areas-ytd.json', 'data/market/launches.json', 'README.md', 'data/market/manifest.json'] });
-    expect(walk(d).sort()).toEqual(['README.md', 'data/market/areas-ytd.json', 'data/market/launches.json', 'data/market/manifest.json', 'data/market/status.json']);
+    expect(r).toEqual({ changed: true, problems: [], files: ['data/market/status.json', 'data/market/areas-ytd.json', 'data/market/areas-mtd.json', 'data/market/launches.json', 'README.md', 'data/market/manifest.json'] });
+    expect(walk(d).sort()).toEqual(['README.md', 'data/market/areas-mtd.json', 'data/market/areas-ytd.json', 'data/market/launches.json', 'data/market/manifest.json', 'data/market/status.json']);
     for (const i of it) expect(readFileSync(join(d, 'data/market', i.file), 'utf8')).toBe(i.text);
     expect(readFileSync(join(d, 'README.md'), 'utf8')).toBe(README);
     const m = JSON.parse(readFileSync(join(d, 'data/market/manifest.json'), 'utf8'));
@@ -120,7 +130,7 @@ describe('schema', () => {
     expect(m.source).toBe(WORKER);
     expect(m.as_of).toBe('2026-11-16');
     expect(m.as_of_by_source).toEqual({ dubai_transactions: '2026-11-16', dubai_projects: '2026-11-01', abu_dhabi: '2026-11-18', dld_synced_at: STATUS.dld_synced_at, adrec_synced_at: STATUS.adrec_synced_at });
-    expect(m.files['areas-ytd.json']).toEqual({ endpoint: 'GET /market/areas?period=ytd', raw_url: `${REPO_RAW}/data/market/areas-ytd.json`, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    expect(m.files['areas-ytd.json']).toEqual({ endpoint: 'GET /market/areas?period=ytd&view=latest', raw_url: `${REPO_RAW}/data/market/areas-ytd.json`, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
     expect(README).toContain(`${REPO_RAW}/data/market/areas-ytd.json`);
   });
 
@@ -155,7 +165,7 @@ describe('no secrets', () => {
     ];
     for (const leak of leaks) {
       const d = tmp();
-      const path = 'dld_synced_at' in (leak as object) ? '/market/status' : '/market/launches';
+      const path = 'dld_synced_at' in (leak as object) ? '/market/status' : '/market/launches?view=latest';
       const r = writeSnapshot(d, items({ [path]: leak }), NOW, ENV);
       expect(r.problems.length, JSON.stringify(leak).slice(0, 60)).toBeGreaterThan(0);
       expect(walk(d)).toEqual([]);
@@ -176,7 +186,7 @@ describe('no secrets', () => {
       expect(c.init.redirect).toBe('error');
       expect(Object.keys(c.init.headers as object).sort()).toEqual(['accept', 'cache-control']);
     }
-    expect(got.map((g) => g.body)).toEqual([STATUS, AREAS, LAUNCHES]);
+    expect(got.map((g) => g.body)).toEqual([STATUS, AREAS, MTD, LAUNCHES]);
   });
 
   it('a non-200 or non-JSON answer stops the run', async () => {
