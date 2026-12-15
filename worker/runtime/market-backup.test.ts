@@ -58,7 +58,7 @@ const get = async (path: string) => {
 describe('/market/* and the backup source', () => {
   it('before any sync: status has its two keys; ?v=2 adds dld_source null', async () => {
     expect(Object.keys((await get('/market/status')).body).sort()).toEqual(['adrec_synced_at', 'dld_synced_at']);
-    expect((await get('/market/status?v=2')).body).toEqual({ dld_synced_at: null, adrec_synced_at: null, dld_source: null, dld_quota_hit_at: null });
+    expect((await get('/market/status?v=2')).body).toEqual({ dld_synced_at: null, adrec_synced_at: null, dld_source: null, dld_quota_hit_at: null, site_month: null });
   });
 
   it('official data: no backup_from anywhere; dld_source official', async () => {
