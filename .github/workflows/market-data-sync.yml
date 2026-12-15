@@ -1,7 +1,8 @@
 name: market-data-sync
 # Weekly market-data sync (owner EXECUTE 2026-10-11; guard exception 2026-10-16; UAE runner 2026-10-16; weekly 2026-10-17).
-# The update is due every Monday 14:07 Dubai. The workflow fires twice a day (02:07 and 14:07 Dubai) and the gate job
-# decides from the Worker's /market/status whether this week's DLD sync is still missing; if not, nothing else runs.
+# The update is due every Monday (the week opens at 12:00 Dubai, before the 14:07 run, so a run GitHub fires early still
+# counts). The workflow fires twice a day (02:07 and 14:07 Dubai) and the gate job decides from the Worker's
+# /market/status whether this week's DLD sync is still missing; if not, only the snapshot check runs.
 # While the UAE PC is off, a dld job is always queued (GitHub drops a self-hosted job after 24 h in the queue; the next
 # 12-hourly run queues a fresh one), so the sync runs as soon as the PC is next on, with no time limit.
 # Owner rule 2026-12-12: no run may fail because of the PC. dld has continue-on-error, and it exits 0 when Data.Dubai
@@ -194,9 +195,11 @@ jobs:
   # Nothing is committed when the data files and README are unchanged.
   # always(): when the UAE PC stays off, GitHub expires dld after 24 h and marks the run cancelled; apply still writes
   # (backup), and the snapshot must follow it, or the market-data copy (read by the Content task) stays behind.
+  # skipped (owner decision 2026-12-15): when the weekly gate is closed, every scheduled run still re-copies, so a copy
+  # that missed a save catches up within 12 hours. Nothing is committed when it is already current.
   snapshot:
     needs: apply
-    if: github.ref == 'refs/heads/phase2-site' && always() && needs.apply.result == 'success'
+    if: github.ref == 'refs/heads/phase2-site' && always() && (needs.apply.result == 'success' || needs.apply.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -226,10 +229,15 @@ jobs:
             2) echo "market-data does not exist yet: this run creates it as an orphan branch" ;;
             *) echo "could not read the market-data branch (git exit $rc)"; exit 1 ;;
           esac
-      # Waits out the Worker's 10 minute memo, reads the three endpoints, checks each exact shape and scans for
-      # credentials, then writes the files (or nothing, when unchanged). Logs shapes only.
+      # Waits out the Worker's 10 minute memo (only when apply just wrote D1), reads the three endpoints, checks each
+      # exact shape and scans for credentials, then writes the files (or nothing, when unchanged). Logs shapes only.
       - name: Write snapshot
-        run: node scripts/market-sync/snapshot.ts --out "$RUNNER_TEMP/market-data" --wait-seconds 660
+        env:
+          APPLY_RESULT: ${{ needs.apply.result }}
+        run: |
+          wait=0
+          if [ "$APPLY_RESULT" = "success" ]; then wait=660; fi
+          node scripts/market-sync/snapshot.ts --out "$RUNNER_TEMP/market-data" --wait-seconds "$wait"
       - name: Commit snapshot
         run: |
           cd "$RUNNER_TEMP/market-data"
