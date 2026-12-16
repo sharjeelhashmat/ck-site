@@ -207,7 +207,7 @@ describe('apply with the backup', () => {
     const c = ctx(true);
     const r = await runApply({ ...c, fetch: async (u: string | Request | URL) => (String(u).includes('adrec') ? new Response('down', { status: 503 }) : c.fetch(String(u))) },
       readDld('market-dld.json', 'skipped', '', '2026-12-11'));
-    expect([r.summary.errors, r.summary.dld]).toEqual(['none', 'waiting_for_runner (UAE PC offline, or skipped by the gate while the key is on quota)']);
+    expect([r.summary.errors, r.summary.dld]).toEqual(['none', 'waiting_for_runner (no UAE PC data in this job: when the PC runs, apply-pc writes its data)']);
     expect(r.summary.notes).toMatch(/adrec: .*HTTP 503 \(Abu Dhabi figures kept from the last good read\)/);
     d.exec(r.sql);
     expect(d.prepare('SELECT ok, dld_status, adrec_ok FROM market_sync_runs WHERE run_id = ?').get(r.runId)).toEqual({ ok: 1, dld_status: 'written_backup', adrec_ok: 0 });
