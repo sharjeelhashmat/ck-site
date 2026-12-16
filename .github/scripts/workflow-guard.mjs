@@ -18,6 +18,15 @@
 // read-only permissions and one output (started, set by a fixed first step before checkout); "apply" may use
 // "<ref guard> && always() && <gate open>" (R4, R12).
 //
+// PC decoupled (owner decision 2026-12-16, "jobs done whether the PC is online or offline"): market-data-sync.yml may
+// also have a job "apply-pc", the same D1 writer as apply, that needs exactly [gate, dld] and runs only when dld reached
+// the PC (if exactly "<ref guard> && always() && needs.dld.outputs.started == 'true'"). With apply-pc, apply must need
+// exactly gate (it never waits for the PC), the workflow must not set workflow-level concurrency (a dld waiting 24 h for
+// an offline PC would hold every later run), and each job's own concurrency group is fixed: apply and apply-pc
+// "market-data-sync" (the D1 writers stay serial), dld "market-data-sync-pc", snapshot "market-data-sync-snapshot";
+// gate and ci-status (no D1 write) may have none. ci-status may then need every other job except dld and apply-pc.
+// Without apply-pc the earlier rules stand unchanged (R4, R9, R12).
+//
 // Data.Dubai API key (owner EXECUTE token sync 2026-12-08, "allow this one key only" 2026-12-08): the public DLD file
 // listing is blocked by data.dubai, so dld reads Data.Dubai's documented Data API with the owner's API key. The UAE job may
 // reference exactly one secret, ${{ secrets.DATA_DUBAI_TOKEN }}, exactly once: as the value of env DATA_DUBAI_TOKEN (its
@@ -172,6 +181,11 @@ const GATE_JOB = 'gate';
 const UAE_JOB = 'dld';
 const UAE_LABELS = ['self-hosted', 'ck-uae'];
 const APPLY_JOB = 'apply';
+const APPLY_PC_JOB = 'apply-pc';
+const APPLY_PC_IF = "always() && needs.dld.outputs.started == 'true'";
+// Job-level concurrency groups when market-data-sync has apply-pc (no workflow-level concurrency then). null: none allowed
+// to be required (the job may omit concurrency).
+const SYNC_DECOUPLED_GROUPS = { gate: null, dld: 'market-data-sync-pc', apply: 'market-data-sync', 'apply-pc': 'market-data-sync', snapshot: 'market-data-sync-snapshot', 'ci-status': null };
 const SNAPSHOT_JOB = 'snapshot';
 const SNAPSHOT_IF = "needs.apply.result == 'success'";
 // Also allowed: the same with always(), so the snapshot follows a successful apply in a run that GitHub marked cancelled
@@ -285,13 +299,14 @@ function checkConcurrency(c, expected) {
 }
 
 /** R12: the limits of a ci-status job (see the header). `otherJobs` are the workflow's other job ids. */
-function checkCiStatusJob(stem, job, otherJobs, bad) {
+function checkCiStatusJob(stem, job, otherJobs, bad, altJobs = null) {
   if (containsSecret(job)) bad('the ci-status job must not reference secrets');
   if ('environment' in job) bad('the ci-status job must not use an environment', 'environment');
   if ('outputs' in job) bad('the ci-status job must not have outputs', 'outputs');
   if (job['continue-on-error'] !== true) bad('the ci-status job must set continue-on-error: true', 'continue-on-error');
   const needs = typeof job.needs === 'string' ? [job.needs] : Array.isArray(job.needs) ? [...job.needs].map(String) : [];
-  if (!same(needs.sort(), [...otherJobs].sort())) bad(`the ci-status job must need exactly every other job: ${[...otherJobs].sort().join(', ')}`, 'needs');
+  const okNeeds = same(needs.sort(), [...otherJobs].sort()) || (altJobs !== null && same(needs.sort(), [...altJobs].sort()));
+  if (!okNeeds) bad(`the ci-status job must need exactly every other job: ${[...otherJobs].sort().join(', ')}${altJobs ? ` (or ${[...altJobs].sort().join(', ')})` : ''}`, 'needs');
   if (typeof job.if !== 'string' || unwrapExpr(job.if) !== `${GUARD} && always()`) bad(`the ci-status job if must be exactly: ${GUARD} && always()`, 'if');
   if (TOKEN_RE.test(JSON.stringify(job.env ?? {})) || TOKEN_RE.test(JSON.stringify(job.defaults ?? {}))) bad('the workflow token may appear only in the env of the push step', 'env');
   const steps = Array.isArray(job.steps) ? job.steps : [];
@@ -365,6 +380,8 @@ export function analyse(fileName, src) {
     return out;
   }
   const jobs = isObj(wf.jobs) ? wf.jobs : null;
+  // market-data-sync with apply-pc: the PC is decoupled (see the header), so per-job concurrency groups apply.
+  const syncDecoupled = stem === MARKET_SYNC && jobs !== null && APPLY_PC_JOB in jobs;
   if (!jobs) add('R0', null, 'jobs must be a mapping', ['jobs']);
 
   // Trigger key: "on", or a boolean-true key (YAML 1.1 reading of `on`).
@@ -494,6 +511,10 @@ export function analyse(fileName, src) {
       if (stem === 'rollback' && id in ROLLBACK_TARGETS) {
         const want = `${GUARD} && inputs.target == '${ROLLBACK_TARGETS[id]}'`;
         if (cond !== want) add('R4', id, `if must be exactly: ${want} (found ${JSON.stringify(job.if ?? null)})`, J('if'));
+      } else if (stem === MARKET_SYNC && id === APPLY_PC_JOB) {
+        // Runs only when dld reached the PC, whatever dld's result (it has continue-on-error).
+        const want = `${GUARD} && ${APPLY_PC_IF}`;
+        if (cond !== want) add('R4', id, `if must be exactly: ${want} (found ${JSON.stringify(job.if ?? null)})`, J('if'));
       } else if (stem === MARKET_SYNC && id === APPLY_JOB) {
         // The one always(): apply must run when the UAE job failed or never ran, to record that and update ADREC.
         const want = `${GUARD} && always() && ${GATE_OPEN}`;
@@ -534,7 +555,11 @@ export function analyse(fileName, src) {
       add('R5', id, `job permissions must be {} or {contents: read}; found ${JSON.stringify(job.permissions)}`, J('permissions'));
     }
     if (snapshotJob) checkSnapshotJob(job, (m, ...p) => add('R12', id, m, J(...p)));
-    if (ciStatusJob) checkCiStatusJob(stem, job, Object.keys(jobs ?? {}).filter((k) => k !== id), (m, ...p) => add('R12', id, m, J(...p)));
+    if (ciStatusJob) {
+      const others = Object.keys(jobs ?? {}).filter((k) => k !== id);
+      const alt = syncDecoupled ? others.filter((k) => k !== UAE_JOB && k !== APPLY_PC_JOB) : null;
+      checkCiStatusJob(stem, job, others, (m, ...p) => add('R12', id, m, J(...p)), alt);
+    }
     // R12: runner labels are static; self-hosted only for market-data-sync's UAE job, which must stay credential-free.
     const ro = job['runs-on'];
     const labels = typeof ro === 'string' ? [ro] : Array.isArray(ro) && ro.every((x) => typeof x === 'string') ? ro : null;
@@ -572,7 +597,13 @@ export function analyse(fileName, src) {
       add('R10', id, 'defaults.run.working-directory must be a plain string', J('defaults', 'run', 'working-directory'));
     }
     // R9 (job level)
-    if (stem in CONCURRENCY) {
+    if (syncDecoupled) {
+      const want = SYNC_DECOUPLED_GROUPS[id];
+      if (want !== null && want !== undefined) {
+        const err = checkConcurrency(job.concurrency, want);
+        if (err) add('R9', id, err, J('concurrency'));
+      } else if (job.concurrency !== undefined) add('R9', id, `the ${id} job must not set concurrency`, J('concurrency'));
+    } else if (stem in CONCURRENCY) {
       if (wf.concurrency === undefined || job.concurrency !== undefined) {
         const err = checkConcurrency(job.concurrency, CONCURRENCY[stem]);
         if (err) add('R9', id, err, J('concurrency'));
@@ -686,8 +717,16 @@ export function analyse(fileName, src) {
 
   // R12 (workflow level)
   const syncJobs = Object.keys(jobs ?? {}).filter((k) => k !== CI_STATUS_JOB).sort();
-  if (stem === MARKET_SYNC && !same(syncJobs, [APPLY_JOB, UAE_JOB, GATE_JOB].sort()) && !same(syncJobs, [APPLY_JOB, UAE_JOB, GATE_JOB, SNAPSHOT_JOB].sort())) {
-    add('R12', null, `market-data-sync jobs must be exactly ${GATE_JOB}, ${UAE_JOB}, ${APPLY_JOB} (and optionally ${SNAPSHOT_JOB}); found ${Object.keys(jobs ?? {}).join(', ')}`, ['jobs']);
+  const syncSets = [[APPLY_JOB, UAE_JOB, GATE_JOB], [APPLY_JOB, UAE_JOB, GATE_JOB, SNAPSHOT_JOB], [APPLY_JOB, APPLY_PC_JOB, UAE_JOB, GATE_JOB, SNAPSHOT_JOB]];
+  if (stem === MARKET_SYNC && !syncSets.some((set) => same(syncJobs, [...set].sort()))) {
+    add('R12', null, `market-data-sync jobs must be exactly ${GATE_JOB}, ${UAE_JOB}, ${APPLY_JOB} (and optionally ${SNAPSHOT_JOB}, or ${SNAPSHOT_JOB} and ${APPLY_PC_JOB}); found ${Object.keys(jobs ?? {}).join(', ')}`, ['jobs']);
+  }
+  if (syncDecoupled) {
+    // The PC never holds the rest: no workflow-level concurrency, apply needs only gate, apply-pc needs exactly gate and dld.
+    if (wf.concurrency !== undefined) add('R9', null, `workflow-level concurrency is forbidden in market-data-sync.yml with ${APPLY_PC_JOB} (a dld waiting for the PC would hold every later run)`, ['concurrency']);
+    const needsOf = (j) => (typeof j?.needs === 'string' ? [j.needs] : Array.isArray(j?.needs) ? [...j.needs].map(String) : []).sort();
+    if (!same(needsOf(jobs[APPLY_JOB]), [GATE_JOB])) add('R12', APPLY_JOB, `with ${APPLY_PC_JOB}, the ${APPLY_JOB} job must need exactly ${GATE_JOB} (never the PC)`, ['jobs', APPLY_JOB, 'needs']);
+    if (!same(needsOf(jobs[APPLY_PC_JOB]), [UAE_JOB, GATE_JOB].sort())) add('R12', APPLY_PC_JOB, `the ${APPLY_PC_JOB} job must need exactly ${GATE_JOB} and ${UAE_JOB}`, ['jobs', APPLY_PC_JOB, 'needs']);
   }
 
   // R17 (workflow level)
