@@ -544,15 +544,15 @@ test('A.8: Launch activity panel: under the hero, hidden by default, both cards 
   const ml = mainL('new-launches.html');
   assert.ok(ml.indexOf('id="launch-activity"') > ml.indexOf('Ask me about a launch →') && ml.indexOf('id="launch-activity"') < ml.indexOf('Why a launch needs a different check'));
   assert.match(ml, /<section class="launch-activity"[^>]*id="launch-activity" hidden/);
-  // Owner decision 2026-10-17: the figures update weekly, and the page says so (the as-of dates stay in the source lines).
-  assert.match(text(ml), /Updated weekly\. Want to know what they mean for a specific launch\? Ask me\./);
+  // Owner decision 2026-10-17, cadence changed 2026-12-16: the figures update monthly (the 5th), and the page says so (the as-of dates stay in the source lines).
+  assert.match(text(ml), /Updated monthly\. Want to know what they mean for a specific launch\? Ask me\./);
   assert.match(ml, /<a href="#ask"[^>]*>Ask me<\/a>\./);
-  // This build: soft launch keeps the panel under the hero (there is no hero button) and only "Updated weekly."
+  // This build: soft launch keeps the panel under the hero (there is no hero button) and only "Updated monthly."
   const m = main('new-launches.html');
   assert.ok(m.indexOf('id="launch-activity"') > m.indexOf('New launches, checked.') && m.indexOf('id="launch-activity"') < m.indexOf('Why a launch needs a different check'));
   assert.match(m, /<section class="launch-activity"[^>]*id="launch-activity" hidden/);
   if (!BUILD.leadCapture) {
-    assert.match(text(m), /Updated weekly\./);
+    assert.match(text(m), /Updated monthly\./);
     assert.doesNotMatch(m, /href="#ask"|Want to know what they mean/, 'soft launch: no "Ask me"');
   }
   for (const f of [...htmlFiles, ...leadHtmlFiles]) assert.doesNotMatch(readFileSync(f, 'utf8'), /update automatically|updated daily/i, f);

@@ -279,7 +279,7 @@ test('soft launch: /new-launches keeps every approved line except the ask-me but
   const lines = [
     'New Launches', 'New launches, checked.',
     'Every launch comes with a brochure. Few come with straight answers.',
-    'Launch activity', 'Updated weekly.',
+    'Launch activity', 'Updated monthly.',
     'Why a launch needs a different check',
     'Questions worth asking before you commit',
     'Sources',
@@ -291,7 +291,7 @@ test('soft launch: /new-launches keeps every approved line except the ask-me but
     assert.ok(i >= 0, `missing or out of order: ${l}`);
     at = i + l.length;
   }
-  assert.match(m, /<p class="launch-close">Updated weekly\.<\/p>/, 'launch activity: only "Updated weekly."');
+  assert.match(m, /<p class="launch-close">Updated monthly\.<\/p>/, 'launch activity: only "Updated monthly."');
   // Site sweep (owner 2026-11-08): the lede's invitation and the "Ask me." line return with LEAD_CAPTURE.
   assert.match(m, /<p class="lede">Every launch comes with a brochure\. Few come with straight answers\.<\/p>/);
   assert.doesNotMatch(m, /Ask me anything about a launch|Not sure of the answer/);
