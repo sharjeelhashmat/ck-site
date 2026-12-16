@@ -32,7 +32,7 @@ test('dubaiTxCredit names both sources with their months', () => {
 test('/areas year to date, top areas and note carry the split; official-only lines are unchanged', () => {
   const ytd = { sales_bn: 458.24, total_bn: 707.59, mortgages_bn: 185.47, as_of: '2026-11-30' };
   assert.match(renderYtd('dubai', { ...ytd, backup_from: '2026-11' }), /Jan to Oct 2026 via Data\.Dubai \(Open Data Licence\); Nov 2026 via the Data Dubai backup \(datadubai\.ae\), CC BY 4\.0\. Figures 1 Jan to 30 Nov 2026\./);
-  assert.match(renderYtd('dubai', ytd), new RegExp(`Source: ${OFFICIAL.replace(/[().]/g, '\\$&')}, 1 Jan to 30 Nov 2026\\.`));
+  assert.ok(renderYtd('dubai', ytd).includes(`Source: ${OFFICIAL}, 1 Jan to 30 Nov 2026.`));
   const top = renderTop('dubai', { period: '2026-YTD11', areas: [area], backup_from: '2026-11' });
   assert.match(top, /from DLD open data \(Nov 2026 via the Data Dubai backup\), updated monthly\./);
   assert.match(top, /Nov 2026 via the Data Dubai backup \(datadubai\.ae\), CC BY 4\.0\. Residential sales value\. Area names as registered by DLD\./);
