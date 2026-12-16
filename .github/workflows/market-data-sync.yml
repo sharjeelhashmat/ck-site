@@ -49,7 +49,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
       - id: gate
@@ -87,7 +87,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
       # Pages through the DLD open data on Data.Dubai's Data API (once a week) and writes only aggregates. The API key is
@@ -119,16 +119,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: worker/package-lock.json
       - run: npm ci --no-audit --no-fund
-      - name: Assert wrangler 4.168.0
+      - name: Assert wrangler 4.171.1
         run: |
           v=$(npx --no-install wrangler --version | tr -d '[:space:]')
-          [ "$v" = "4.168.0" ] || { echo "expected 4.168.0, got: $v"; exit 1; }
+          [ "$v" = "4.171.1" ] || { echo "expected 4.171.1, got: $v"; exit 1; }
           echo "version ok: $v"
       # Preflight: fail closed, never print secret values.
       - name: Preflight
@@ -212,7 +212,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
       # Anonymous read of the public branch (no token in this step); the first run starts it as an orphan branch.
@@ -253,3 +253,55 @@ jobs:
           cd "$RUNNER_TEMP/market-data"
           git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)"
           git push origin HEAD:refs/heads/market-data
+
+  # CI status (owner EXECUTE "Housekeeping route X" 2026-12-15): records this run's result in status/market-data-sync.json on the
+  # orphan branch ci-status, so the Housekeeping task can read CI health from raw.githubusercontent.com (its sessions
+  # cannot read the GitHub API). Runs after every other job, whatever happened to them; continue-on-error, so a failed
+  # status write never fails this run. No secrets; the workflow token (contents: write, this job only) appears only in
+  # the step that pushes, and that step pushes to ci-status only (never market-data). Retries when another workflow's
+  # status push landed first.
+  ci-status:
+    needs: [gate, dld, apply, snapshot]
+    if: github.ref == 'refs/heads/phase2-site' && always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts/ci-status.mjs
+          sparse-checkout-cone-mode: false
+      - name: Record and push the run status
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          PUSH_TOKEN: ${{ github.token }}
+        run: |
+          d="$RUNNER_TEMP/ci-status"
+          git init -q -b ci-status "$d"
+          cd "$d"
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)"
+          for attempt in 1 2 3 4 5 6 7 8; do
+            rc=0
+            git ls-remote --exit-code --heads origin ci-status >/dev/null || rc=$?
+            if [ "$rc" = 0 ]; then
+              git fetch -q --depth=1 origin ci-status
+              git checkout -q -f -B ci-status FETCH_HEAD
+            elif [ "$rc" != 2 ]; then
+              echo "could not read the ci-status branch (git exit $rc)"
+              exit 1
+            fi
+            node "$GITHUB_WORKSPACE/.github/scripts/ci-status.mjs" --dir "$d" --workflow market-data-sync
+            git add -A -- README.md status
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -q -m "CI status: market-data-sync run $GITHUB_RUN_ID"
+            git push origin HEAD:refs/heads/ci-status && exit 0
+            echo "push rejected (attempt $attempt): another status push landed first, retrying"
+            sleep $((attempt * 3 + RANDOM % 8))
+          done
+          exit 1
