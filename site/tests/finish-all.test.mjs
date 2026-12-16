@@ -234,7 +234,7 @@ test('E: Dubai year to date: the chip and the one Dubai sentence name the served
   const ytd = { ...EXPECTED_DUBAI, period: '2026-YTD10', prior_period: '2025-YTD10', first_month: '2026-01', last_month: '2026-10', prior_first_month: '2025-01', prior_last_month: '2025-10' };
   const html = renderTop('dubai', { period: servedPeriod(ytd), areas: dubaiRows(ytd) });
   assert.match(html, /<p class="mk-chip">Jan to Oct 2026 vs Jan to Oct 2025<\/p>/);
-  assert.match(html, /<p class="mk-note">Dubai: Jan to Oct 2026 against the same months of 2025, from DLD open data, updated weekly\.<\/p>/);
+  assert.match(html, /<p class="mk-note">Dubai: Jan to Oct 2026 against the same months of 2025, from DLD open data, updated monthly\.<\/p>/);
   assert.doesNotMatch(html, /ADREC|Abu Dhabi|Jun 2026/);
   const ad = renderTop('abu_dhabi', { period: '2026-H1', areas: [{ rank: 1, area: 'Saadiyat Island', value_bn: 13.3, share_pct: 18.9, change_pct: 63 }, { rank: 2, area: 'Yas Island', value_bn: 7.3, share_pct: 10.4, change_pct: 91 }] });
   assert.match(ad, /<p class="mk-chip">Jan to Jun 2026 vs Jan to Jun 2025<\/p>/);
@@ -544,15 +544,15 @@ test('A.8: Launch activity panel: under the hero, hidden by default, both cards 
   const ml = mainL('new-launches.html');
   assert.ok(ml.indexOf('id="launch-activity"') > ml.indexOf('Ask me about a launch →') && ml.indexOf('id="launch-activity"') < ml.indexOf('Why a launch needs a different check'));
   assert.match(ml, /<section class="launch-activity"[^>]*id="launch-activity" hidden/);
-  // Owner decision 2026-10-17: the figures update weekly, and the page says so (the as-of dates stay in the source lines).
-  assert.match(text(ml), /Updated weekly\. Want to know what they mean for a specific launch\? Ask me\./);
+  // Owner decision 2026-10-17, cadence changed 2026-12-16: the figures update monthly (the 5th), and the page says so (the as-of dates stay in the source lines).
+  assert.match(text(ml), /Updated monthly\. Want to know what they mean for a specific launch\? Ask me\./);
   assert.match(ml, /<a href="#ask"[^>]*>Ask me<\/a>\./);
-  // This build: soft launch keeps the panel under the hero (there is no hero button) and only "Updated weekly."
+  // This build: soft launch keeps the panel under the hero (there is no hero button) and only "Updated monthly."
   const m = main('new-launches.html');
   assert.ok(m.indexOf('id="launch-activity"') > m.indexOf('New launches, checked.') && m.indexOf('id="launch-activity"') < m.indexOf('Why a launch needs a different check'));
   assert.match(m, /<section class="launch-activity"[^>]*id="launch-activity" hidden/);
   if (!BUILD.leadCapture) {
-    assert.match(text(m), /Updated weekly\./);
+    assert.match(text(m), /Updated monthly\./);
     assert.doesNotMatch(m, /href="#ask"|Want to know what they mean/, 'soft launch: no "Ask me"');
   }
   for (const f of [...htmlFiles, ...leadHtmlFiles]) assert.doesNotMatch(readFileSync(f, 'utf8'), /update automatically|updated daily/i, f);
