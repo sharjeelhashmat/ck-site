@@ -33,6 +33,8 @@ export interface Period {
  * months of the prior year. The response carries the explicit period id and months.
  */
 export const YTD_ALIAS = 'ytd';
+/** Month to date (latest data only, for posts): see mtdBody. */
+export const MTD_ALIAS = 'mtd';
 
 const SPANS: Record<string, [number, number]> = { H1: [1, 6], H2: [7, 12], Q1: [1, 3], Q2: [4, 6], Q3: [7, 9], Q4: [10, 12] };
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -210,7 +212,58 @@ export const cacheKey = {
   areas: (period: string) => `areas:${period}`,
   area: (period: string, areaEn: string) => `area:${period}:${areaEn}`,
   launches: 'launches',
+  // The website's monthly copy (src/publish.ts): written once a month, served to the site; never by the sync.
+  site: {
+    month: 'site:month',
+    areas: 'site:areas:ytd',
+    area: (areaEn: string) => `site:area:ytd:${areaEn}`,
+    launches: 'site:launches',
+  },
 };
+
+// ---- The website's monthly update (owner decision 2026-12-15) --------------------------------------------------------
+// The website shows figures that change once a month, on a fixed date when the previous month is surely complete:
+// the 5th at 09:00 Dubai. Posts and drafts read the latest figures instead (?view=latest).
+
+export const PUBLISH_DAY = 5;
+export const PUBLISH_HOUR_DUBAI = 9;
+
+/** YYYY-MM of the calendar month before `month` (YYYY-MM). */
+export function prevMonth(month: string): string {
+  const y = Number(month.slice(0, 4));
+  const m = Number(month.slice(5, 7));
+  return m === 1 ? `${y - 1}-12` : `${y}-${pad(m - 1)}`;
+}
+
+/** The month the website should show at `now`: the previous month from the 5th 09:00 Dubai on, else the month before. */
+export function siteTargetMonth(now: Date): string {
+  const local = new Date(now.getTime() + 4 * 3600_000); // Asia/Dubai, UTC+4 all year
+  const thisMonth = `${local.getUTCFullYear()}-${pad(local.getUTCMonth() + 1)}`;
+  const due = local.getUTCDate() > PUBLISH_DAY || (local.getUTCDate() === PUBLISH_DAY && local.getUTCHours() >= PUBLISH_HOUR_DUBAI);
+  return due ? prevMonth(thisMonth) : prevMonth(prevMonth(thisMonth));
+}
+
+/** The year to date ending with `month` (YYYY-MM): 2026-11 -> 2026-YTD11. */
+export function ytdThrough(month: string): Period {
+  return ytdOf(Number(month.slice(0, 4)), Number(month.slice(5, 7)));
+}
+
+/**
+ * Month to date (posts only, ?period=mtd): every area's residential sales in the month of as_of so far. No change
+ * against last year: a part month is not comparable with a whole one. partial is false once as_of is the month's last day.
+ */
+export function mtdBody(asOf: string, current: AreaSums[]): unknown | null {
+  const { areas, total } = rankAreas(current, []);
+  if (total <= 0) return null;
+  const month = asOf.slice(0, 7);
+  return {
+    month, as_of: asOf, partial: lastCompleteMonth(asOf) !== month,
+    dubai: {
+      top8: areas.slice(0, 8).map((a) => ({ rank: a.rank, area_en: a.area_en, label: a.label, value_bn: a.value_bn, share_pct: a.share_pct, offplan_pct: a.offplan_pct, sales_count: current.find((c) => c.area_en === a.area_en)!.count })),
+      total_res_bn: bn(total),
+    },
+  };
+}
 
 /** Every period the Worker can serve from data starting at sinceMonth (YYYY-MM) and complete by asOf. */
 export function completePeriods(sinceMonth: string, asOf: string): Period[] {

@@ -15,7 +15,7 @@ migrations_dir = "migrations"
 
 # Daily data retention at 01:17 UTC (src/retention.ts; audit B4, owner decision 2026-10-17).
 [triggers]
-crons = ["17 1 * * *"]
+crons = ["17 1 * * *", "7,37 * * * *"]   # daily retention; health monitor every 30 min (src/monitor.ts)
 
 # Workers Logs (audit F8; free plan: 200,000 events a day, all kept). Only the Worker's own console lines are stored:
 # invocation logs (which carry each request's URL and headers) are off, and query strings are redacted anyway (links

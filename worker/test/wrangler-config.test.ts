@@ -30,9 +30,11 @@ describe('logs carry nothing personal', () => {
   it('the Worker has exactly these console calls (a new one needs review here)', () => {
     expect(calls.sort()).toEqual([
       "index.ts: console.error('lead: TURNSTILE_SECRET is not set; rejecting the enquiry (fail closed)');",
+      "index.ts: console.error('monitor: failed', safeError(e)); throw e; },",
       "index.ts: console.error('newsletter: TURNSTILE_SECRET is not set; rejecting the signup (fail closed)');",
       "index.ts: console.error('retention: failed', safeError(e)); throw e; },",
       "index.ts: console.error('worker: unhandled error', safeError(e));",
+      "index.ts: console.log('monitor', JSON.stringify({ checks: r.checks.map((c) => `${c.name}:${c.ok ? 'ok' : 'FAIL'}`), sent: r.sent.length, errors: r.errors })),",
       "index.ts: console.log('retention', JSON.stringify(r)),",
       "index.ts: console.log('unsubscribe: legacy link used');",
       "index.ts: console.log('unsubscribe: legacy link used');",

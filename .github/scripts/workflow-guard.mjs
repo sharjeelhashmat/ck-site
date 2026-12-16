@@ -185,6 +185,9 @@ const SNAPSHOT_ACTIONS_RE = /^actions\/(checkout|setup-node)@[0-9a-f]{40}$/;
 const SNAPSHOT_TOOLS_RE = /(^|[^\w.-])(npm|npx|yarn|pnpm|corepack|curl|wget|wrangler)(?=\s|$|[;&|)<>])/i;
 const TOKEN_RE = /\bgithub\s*\.\s*token\b|\bGITHUB_TOKEN\b/;
 const GATE_OPEN = "needs.gate.outputs.run == 'true'";
+// Also allowed for the UAE job (owner decision 2026-12-15): the gate's pc output too, so the PC job is not queued
+// while Data.Dubai refuses the API key for its used-up quota (gate.ts decidePc); apply then uses the backup at once.
+const PC_OPEN = "needs.gate.outputs.pc == 'true'";
 // dld's only output: a first step, before checkout, that marks the job reached the UAE PC (apply tells "PC offline" from
 // "started and failed" with it). Pinned so the PC cannot hand apply anything else through job outputs.
 const UAE_MARKER = { id: 'started', 'working-directory': '.', run: 'echo started=true>>"%GITHUB_OUTPUT%"' };
@@ -545,7 +548,8 @@ export function analyse(fileName, src) {
       else if (containsSecret(uaeRest)) add('R12', id, `the UAE job must not reference secrets, except ${UAE_KEY_VALUE} as the only env of the step that runs exactly "${UAE_KEY_RUN}"`, J());
       if ('environment' in job) add('R12', id, 'the UAE job must not use an environment', J('environment'));
       if (!same(job.permissions, { contents: 'read' })) add('R12', id, 'the UAE job must declare permissions: {contents: read}', J('permissions'));
-      if (typeof job.if !== 'string' || unwrapExpr(job.if) !== `${GUARD} && ${GATE_OPEN}`) add('R12', id, `the UAE job if must be exactly: ${GUARD} && ${GATE_OPEN}`, J('if'));
+      const uaeIfs = [`${GUARD} && ${GATE_OPEN}`, `${GUARD} && ${GATE_OPEN} && ${PC_OPEN}`];
+      if (typeof job.if !== 'string' || !uaeIfs.includes(unwrapExpr(job.if))) add('R12', id, `the UAE job if must be exactly one of: ${uaeIfs.join(' | ')}`, J('if'));
       if (!same(job.outputs, UAE_OUTPUTS)) add('R12', id, `the UAE job outputs must be exactly ${JSON.stringify(UAE_OUTPUTS)}`, J('outputs'));
       if (!Array.isArray(job.steps) || !same(job.steps[0], UAE_MARKER)) add('R12', id, `the UAE job's first step must be exactly ${JSON.stringify(UAE_MARKER)}`, J('steps'));
     }

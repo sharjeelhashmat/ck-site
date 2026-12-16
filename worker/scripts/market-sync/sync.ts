@@ -576,7 +576,7 @@ export async function runApply(ctx: Ctx, dld: ValidDld) {
   const finished = ctx.now();
   const sql = buildSql({ runId, startedAt: started.toISOString(), finishedAt: finished.toISOString(), dld: tx, rowsTotal, rowsBad, projects: dld.projects, adrec, errors, notes, uuid: ctx.uuid, dldWaiting: waiting });
   const summary: Record<string, string | number> = {
-    run_id: runId, dld: dld.waiting ? 'waiting_for_runner (UAE PC offline; re-queued by the gate)' : dld.tx ? 'delivered' : 'failed', backup: backupSummary, dld_as_of: tx?.asOf ?? 'n/a', rows_total: rowsTotal, rows_bad: rowsBad,
+    run_id: runId, dld: dld.waiting ? 'waiting_for_runner (UAE PC offline, or skipped by the gate while the key is on quota)' : dld.tx ? 'delivered' : 'failed', backup: backupSummary, dld_as_of: tx?.asOf ?? 'n/a', rows_total: rowsTotal, rows_bad: rowsBad,
     area_months: tx?.areaMonths.length ?? 0, projects: dld.projects ? `${dld.projects.new_projects_90d} new in 90 days, ${dld.projects.active_projects} active` : 'n/a',
     projects_columns: dld.projectsColumns.join(', ') || 'n/a',
     adrec: adrec ? `sales ${adrec.sales_value_aed}, transactions ${adrec.transaction_value_aed}, mortgages ${adrec.mortgage_value_aed} (AED)` : 'n/a',
