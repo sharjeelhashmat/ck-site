@@ -231,7 +231,7 @@ export function renderTop(emirate, d) {
   // One sentence per emirate, naming its own period (owner decision 2026-11-05): Dubai shows its latest year to date
   // from DLD, Abu Dhabi ADREC's latest by-area period. The two never claim to share a period.
   const note = emirate === 'dubai'
-    ? (isYtd(d.period) ? `<p class="mk-note">Dubai: ${esc(label)} against the same months of ${esc(String(parsePeriod(d.period).year - 1))}, from DLD open data, updated weekly.</p>` : '')
+    ? (isYtd(d.period) ? `<p class="mk-note">Dubai: ${esc(label)} against the same months of ${esc(String(parsePeriod(d.period).year - 1))}, from DLD open data, updated monthly.</p>` : '')
     : `<p class="mk-note">Abu Dhabi: ${esc(label)}, the latest period ADREC publishes by area.</p>`;
   const sort = cards.some((c) => c.rank.change)
     ? `<div class="dc-sort" role="group" aria-labelledby="dc-sort-${emirate}"><span class="dc-sort-label" id="dc-sort-${emirate}">Sort by</span><div class="dc-sort-buttons">`
