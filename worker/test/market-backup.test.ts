@@ -13,7 +13,7 @@ import { buildSql, checkSql } from '../scripts/market-sync/sql';
 import { fetchPage, readDld, runApply, type Ctx } from '../scripts/market-sync/sync';
 import { checkAreas } from '../scripts/market-sync/snapshot';
 // @ts-expect-error plain ESM shared with the site build
-import { backupCredit, renderTop, renderYtd } from '../../site/src/lib/market.mjs';
+import { dubaiTxCredit, renderTop, renderYtd } from '../../site/src/lib/market.mjs';
 
 const migrations = join(import.meta.dirname, '../migrations');
 function db(): DatabaseSync {
@@ -254,15 +254,15 @@ describe('snapshot shape', () => {
 // ---- Site credit line -------------------------------------------------------------------------------------------------
 
 describe('site credit', () => {
-  it('names Data Dubai and the month the backup starts, only when the body says so', () => {
-    expect(backupCredit('2026-11')).toBe(' Figures from Nov 2026 on: Data Dubai (datadubai.ae), from Dubai Land Department open data, CC BY 4.0.');
-    expect(backupCredit(undefined)).toBe('');
-    expect(backupCredit('<b>')).toBe('');
+  it('names Data Dubai and the months it supplies, only when the body says so', () => {
+    expect(dubaiTxCredit('2026-01', '2026-11', '2026-11')).toBe('Dubai Land Department (DLD) Real Estate Transactions open data: Jan to Oct 2026 via Data.Dubai (Open Data Licence); Nov 2026 via the Data Dubai backup (datadubai.ae), CC BY 4.0');
+    expect(dubaiTxCredit('2026-01', '2026-11', undefined)).not.toContain('datadubai');
+    expect(dubaiTxCredit('2026-01', '2026-11', '<b>')).not.toContain('datadubai');
     const ytd = { sales_bn: 450, total_bn: 690, mortgages_bn: 185, as_of: '2026-12-10' };
-    expect(renderYtd('dubai', { ...ytd, backup_from: '2026-11' })).toContain('Data Dubai (datadubai.ae)');
+    expect(renderYtd('dubai', { ...ytd, backup_from: '2026-11' })).toContain('Data Dubai backup (datadubai.ae), CC BY 4.0');
     expect(renderYtd('dubai', ytd)).not.toContain('datadubai');
     const top = { period: '2026-YTD11', areas: [{ rank: 1, area: 'Business Bay', label: null, value_bn: 12, share_pct: 4, change_pct: 1, prior_zero: false }] };
-    expect(renderTop('dubai', { ...top, backup_from: '2026-11' })).toContain('Data Dubai (datadubai.ae)');
+    expect(renderTop('dubai', { ...top, backup_from: '2026-11' })).toContain('Data Dubai backup (datadubai.ae), CC BY 4.0');
     expect(renderTop('dubai', top)).not.toContain('datadubai');
   });
 });

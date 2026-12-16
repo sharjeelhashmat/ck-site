@@ -16,16 +16,49 @@ export const SOURCES = {
 };
 export const EMIRATES = { dubai: 'Dubai', abu_dhabi: 'Abu Dhabi' };
 
+const MONTH_ID = /^\d{4}-(0[1-9]|1[0-2])$/;
+const monthName = (m) => `${MONTHS[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
+const prevMonth = (m) => { const y = Number(m.slice(0, 4)), n = Number(m.slice(5, 7)); return n === 1 ? `${y - 1}-12` : `${y}-${String(n - 1).padStart(2, '0')}`; };
+/** "Nov 2026", "Jan to Oct 2026" or "Dec 2025 to Jan 2026". @param {string} a @param {string} b YYYY-MM */
+const monthSpan = (a, b) => (a === b ? monthName(a) : a.slice(0, 4) === b.slice(0, 4) ? `${MONTHS[Number(a.slice(5, 7)) - 1]} to ${monthName(b)}` : `${monthName(a)} to ${monthName(b)}`);
+
 /**
- * The credit for months served from the backup source (owner decision 2026-12-11: Data Dubai while Data.Dubai's feed is
- * unavailable; CC BY 4.0 requires it wherever those figures are shown). Named, never linked: the domain is the identifier.
- * '' unless the Worker's body names backup_from (YYYY-MM, the first month from Data Dubai).
- * @param {unknown} from
+ * Which months of first..last (YYYY-MM) came from which source (owner EXECUTE 2026-12-16, "credit must accurately name DLD
+ * open data and the Data Dubai backup"). backup_from is the Worker's first month served from the backup source (owner
+ * decision 2026-12-11: Data Dubai while Data.Dubai's feed is unavailable; CC BY 4.0 requires the credit wherever those
+ * figures are shown). Named, never linked. null when no month in the range is a backup month (or the input is malformed):
+ * the source line is then the official one, unchanged.
+ * @param {unknown} first @param {unknown} last @param {unknown} from
+ * @returns {{official: string|null, backup: string}|null}
  */
-export function backupCredit(from) {
-  if (typeof from !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(from)) return '';
-  return ` Figures from ${MONTHS[Number(from.slice(5, 7)) - 1]} ${from.slice(0, 4)} on: Data Dubai (datadubai.ae), from Dubai Land Department open data, CC BY 4.0.`;
+export function sourceSplit(first, last, from) {
+  if (![first, last, from].every((m) => typeof m === 'string' && MONTH_ID.test(m))) return null;
+  const f = /** @type {string} */ (first), l = /** @type {string} */ (last), b = /** @type {string} */ (from);
+  if (f > l || b > l) return null;
+  const start = b > f ? b : f;
+  return { official: b > f ? monthSpan(f, prevMonth(b)) : null, backup: monthSpan(start, l) };
 }
+
+const OFFICIAL_TX = 'Dubai Land Department, Real Estate Transactions open data via Data.Dubai (Open Data Licence)';
+/**
+ * The Dubai transactions credit for the months first..last, without the leading "Source: " and the closing full stop.
+ * No backup month: the official credit as before. Otherwise each part names its months, e.g. "Dubai Land Department (DLD)
+ * Real Estate Transactions open data: Jan to Oct 2026 via Data.Dubai (Open Data Licence); Nov 2026 via the Data Dubai
+ * backup (datadubai.ae), CC BY 4.0".
+ * @param {unknown} first @param {unknown} last @param {unknown} from
+ */
+export function dubaiTxCredit(first, last, from) {
+  const s = sourceSplit(first, last, from);
+  if (!s) return OFFICIAL_TX;
+  const backup = `${s.backup} via the Data Dubai backup (datadubai.ae), CC BY 4.0`;
+  return `Dubai Land Department (DLD) Real Estate Transactions open data: ${s.official ? `${s.official} via Data.Dubai (Open Data Licence); ` : ''}${backup}`;
+}
+
+/** YYYY-MM months of a period id ("2026-YTD11" -> 2026-01..2026-11), or null. @param {string} id */
+const periodMonths = (id) => {
+  const p = parsePeriod(id);
+  return p ? [`${p.year}-${String(p.first).padStart(2, '0')}`, `${p.year}-${String(p.last).padStart(2, '0')}`] : null;
+};
 
 /** @param {string} s */
 export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -161,7 +194,9 @@ export function renderYtd(emirate, ytd) {
     [ytd.mortgages_bn, `mortgages, ${year} to date`],
   ];
   const source = emirate === 'dubai'
-    ? `Source: Dubai Land Department, Real Estate Transactions open data via Data.Dubai (Open Data Licence), 1 Jan to ${esc(fmtDate(ytd.as_of))}.${esc(backupCredit(ytd.backup_from))}`
+    ? (sourceSplit(`${year}-01`, ytd.as_of.slice(0, 7), ytd.backup_from)
+      ? `Source: ${esc(dubaiTxCredit(`${year}-01`, ytd.as_of.slice(0, 7), ytd.backup_from))}. Figures 1 Jan to ${esc(fmtDate(ytd.as_of))}.`
+      : `Source: ${OFFICIAL_TX}, 1 Jan to ${esc(fmtDate(ytd.as_of))}.`)
     : `Source: Abu Dhabi Real Estate Centre (ADREC), published year-to-date figures, as of ${esc(fmtDate(ytd.as_of))}.`;
   return `<section class="mk-block" aria-labelledby="mk-ytd-${emirate}">
 <h2 id="mk-ytd-${emirate}" class="mk-h2">${esc(year)} so far · ${EMIRATES[emirate]}</h2>
@@ -169,6 +204,12 @@ export function renderYtd(emirate, ytd) {
 <p class="mk-src">${source}</p>
 </section>`;
 }
+
+/** " (Nov 2026 via the Data Dubai backup)" when the period has backup months, else ''. @param {{period: string, backup_from?: string}} d */
+const backupNote = (d) => {
+  const s = sourceSplit(...(periodMonths(d.period) ?? []), d.backup_from);
+  return s ? ` (${esc(s.backup)} via the Data Dubai backup)` : '';
+};
 
 // ---- Data cards (Rules 1c v6.9, "Brand data standard") ----------------------------------------------------------------
 
@@ -231,7 +272,7 @@ export function renderTop(emirate, d) {
   // One sentence per emirate, naming its own period (owner decision 2026-11-05): Dubai shows its latest year to date
   // from DLD, Abu Dhabi ADREC's latest by-area period. The two never claim to share a period.
   const note = emirate === 'dubai'
-    ? (isYtd(d.period) ? `<p class="mk-note">Dubai: ${esc(label)} against the same months of ${esc(String(parsePeriod(d.period).year - 1))}, from DLD open data, updated monthly.</p>` : '')
+    ? (isYtd(d.period) ? `<p class="mk-note">Dubai: ${esc(label)} against the same months of ${esc(String(parsePeriod(d.period).year - 1))}, from DLD open data${backupNote(d)}, updated monthly.</p>` : '')
     : `<p class="mk-note">Abu Dhabi: ${esc(label)}, the latest period ADREC publishes by area.</p>`;
   const sort = cards.some((c) => c.rank.change)
     ? `<div class="dc-sort" role="group" aria-labelledby="dc-sort-${emirate}"><span class="dc-sort-label" id="dc-sort-${emirate}">Sort by</span><div class="dc-sort-buttons">`
@@ -239,7 +280,7 @@ export function renderTop(emirate, d) {
     : '';
   let after;
   if (emirate === 'dubai') {
-    after = `<p class="mk-src">Source: Dubai Land Department, Real Estate Transactions open data via Data.Dubai (Open Data Licence). Residential sales value. Area names as registered by DLD.${esc(backupCredit(d.backup_from))}</p>`;
+    after = `<p class="mk-src">Source: ${esc(dubaiTxCredit(...(periodMonths(d.period) ?? []), d.backup_from))}. Residential sales value. Area names as registered by DLD.</p>`;
   } else {
     const missing = cards.filter((c) => !c.rank.change).length;
     const np = missing > 0
@@ -301,7 +342,7 @@ export function renderGuideCard(emirate, d) {
   // Hills)") is shown in full on the DLD line, so the card says what the figures cover even when there is no chart.
   const qualified = emirate === 'dubai' && Boolean(d.dldArea) && name.startsWith(`${d.dldArea} (`);
   const source = emirate === 'dubai'
-    ? `Source: Dubai Land Department, Real Estate Transactions open data via Data.Dubai (Open Data Licence). Residential sales value${d.dldArea ? ` for the DLD area ${esc(d.dldArea)}` : ''}.${esc(backupCredit(d.backup_from))}`
+    ? `Source: ${esc(dubaiTxCredit(...(periodMonths(d.period) ?? []), d.backup_from))}. Residential sales value${d.dldArea ? ` for the DLD area ${esc(d.dldArea)}` : ''}.`
     : pair && d.chart_caption
       ? esc(d.chart_caption)
       : `Source: Abu Dhabi Real Estate Centre (ADREC), ${esc(reportName(d.period))} market report${d.published ? ` (published ${esc(fmtDate(d.published))})` : ''}. Residential sales value.`;
