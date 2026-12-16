@@ -834,7 +834,9 @@ describe('Data.Dubai API pager', () => {
     expect(calls).toBeLessThan(260);
     expect(limited).toBe(0);
     expect((t - t0) / 60_000).toBeLessThan(30);
-  });
+    // ~590,000 simulated rows: about 2 s alone, but 5.7 s on CI's 2-core runner beside the other files (PR 191 run of
+    // 16 Dec), past vitest's 5 s default. The limit is on wall time, not on what is tested.
+  }, 30_000);
 
   it('epoch-millisecond dates are read too', () => {
     expect(isoDate('1767225600000')).toBe('2026-01-01');
