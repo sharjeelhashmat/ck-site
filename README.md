@@ -1,20 +1,23 @@
 # market-data
 
 Snapshots of the public, read-only market answers of the site's Worker (https://ck-lead-worker.sharjeelhashmat.workers.dev).
-The snapshot job of .github/workflows/market-data-sync.yml on phase2-site writes them after each successful weekly
-sync. This is an orphan branch: it shares no history with the site and holds only this README and data/market/*.json.
+The snapshot job of .github/workflows/market-data-sync.yml on phase2-site writes them after every sync (twice a day).
+These are the LATEST figures, for posts and drafts. The website shows its own monthly copy, published on the 5th of each
+month for the previous month, so the site's figures can be older than these. This is an orphan branch: it shares no history with the site and holds only this README and data/market/*.json.
 Do not edit it by hand; the next snapshot replaces every file.
 
 | File | Worker endpoint | Raw URL |
 | --- | --- | --- |
 | data/market/status.json | GET /market/status | https://raw.githubusercontent.com/sharjeelhashmat/ck-site/market-data/data/market/status.json |
-| data/market/areas-ytd.json | GET /market/areas?period=ytd | https://raw.githubusercontent.com/sharjeelhashmat/ck-site/market-data/data/market/areas-ytd.json |
-| data/market/launches.json | GET /market/launches | https://raw.githubusercontent.com/sharjeelhashmat/ck-site/market-data/data/market/launches.json |
+| data/market/areas-ytd.json | GET /market/areas?period=ytd&view=latest | https://raw.githubusercontent.com/sharjeelhashmat/ck-site/market-data/data/market/areas-ytd.json |
+| data/market/areas-mtd.json | GET /market/areas?period=mtd&view=latest | https://raw.githubusercontent.com/sharjeelhashmat/ck-site/market-data/data/market/areas-mtd.json |
+| data/market/launches.json | GET /market/launches?view=latest | https://raw.githubusercontent.com/sharjeelhashmat/ck-site/market-data/data/market/launches.json |
 | data/market/manifest.json | (written by the job) | https://raw.githubusercontent.com/sharjeelhashmat/ck-site/market-data/data/market/manifest.json |
 
 Each data file is the Worker's answer byte for byte, unchanged. Dubai year to date totals are in areas-ytd.json under
 dubai.ytd (sales_bn, total_bn, mortgages_bn, as_of); the top 8 Dubai areas are in dubai.top8. Abu Dhabi year to date
-figures are in launches.json under abu_dhabi.
+figures are in launches.json under abu_dhabi. This month so far, by area, is in areas-mtd.json (partial is true until
+the month is complete; it has no change against last year, because a part month is not comparable with a whole one).
 
 When areas-ytd.json has backup_from (YYYY-MM), Data.Dubai's official feed was unavailable: the Dubai figures for that month
 onward come from Data Dubai (datadubai.ae), from Dubai Land Department open data, CC BY 4.0. Credit it when you reuse them.
