@@ -201,6 +201,19 @@ describe('apply with the backup', () => {
     d.exec(checkSql(r.runId, 'now'));
   });
 
+  it('PC skipped by the gate and ADREC down: backup written, ADREC kept as a note (apply runs twice a day: no email storm)', async () => {
+    const d = db();
+    d.exec(official('off-1', '2026-11-26', months('2025-01', '2026-11')));
+    const c = ctx(true);
+    const r = await runApply({ ...c, fetch: async (u: string | Request | URL) => (String(u).includes('adrec') ? new Response('down', { status: 503 }) : c.fetch(String(u))) },
+      readDld('market-dld.json', 'skipped', '', '2026-12-11'));
+    expect([r.summary.errors, r.summary.dld]).toEqual(['none', 'waiting_for_runner (UAE PC offline, or skipped by the gate while the key is on quota)']);
+    expect(r.summary.notes).toMatch(/adrec: .*HTTP 503 \(Abu Dhabi figures kept from the last good read\)/);
+    d.exec(r.sql);
+    expect(d.prepare('SELECT ok, dld_status, adrec_ok FROM market_sync_runs WHERE run_id = ?').get(r.runId)).toEqual({ ok: 1, dld_status: 'written_backup', adrec_ok: 0 });
+    d.exec(checkSql(r.runId, 'now'));
+  });
+
   it('the credit is not live yet: nothing from the backup is fetched or written, the official failure stands', async () => {
     const d = db();
     d.exec(official('off-1', '2026-11-26', months('2025-01', '2026-11')));
