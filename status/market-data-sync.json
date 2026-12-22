@@ -1,10 +1,10 @@
 {
   "workflow": "market-data-sync",
-  "updated_at": "2026-12-21T19:58:37.927Z",
+  "updated_at": "2026-12-22T03:27:29.454Z",
   "latest": {
-    "run_id": 50884016898,
+    "run_id": 50961319029,
     "run_attempt": 1,
-    "run_number": 144,
+    "run_number": 145,
     "event": "schedule",
     "result": "success",
     "jobs": {
@@ -12,11 +12,26 @@
       "apply": "success",
       "snapshot": "success"
     },
-    "finished_at": "2026-12-21T19:58:37.927Z",
+    "finished_at": "2026-12-22T03:27:29.454Z",
     "sha": "553dfd3a938f226acaaab8f27cf3473376d0c3db",
-    "url": "https://github.com/sharjeelhashmat/ck-site/actions/runs/50884016898"
+    "url": "https://github.com/sharjeelhashmat/ck-site/actions/runs/50961319029"
   },
   "runs": [
+    {
+      "run_id": 50961319029,
+      "run_attempt": 1,
+      "run_number": 145,
+      "event": "schedule",
+      "result": "success",
+      "jobs": {
+        "gate": "success",
+        "apply": "success",
+        "snapshot": "success"
+      },
+      "finished_at": "2026-12-22T03:27:29.454Z",
+      "sha": "553dfd3a938f226acaaab8f27cf3473376d0c3db",
+      "url": "https://github.com/sharjeelhashmat/ck-site/actions/runs/50961319029"
+    },
     {
       "run_id": 50884016898,
       "run_attempt": 1,
