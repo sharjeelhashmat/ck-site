@@ -1,20 +1,33 @@
 {
   "workflow": "readiness",
-  "updated_at": "2026-12-23T12:29:29.797Z",
+  "updated_at": "2026-12-24T12:37:56.680Z",
   "latest": {
-    "run_id": 51332335811,
+    "run_id": 51586485188,
     "run_attempt": 1,
-    "run_number": 60,
+    "run_number": 61,
     "event": "schedule",
     "result": "success",
     "jobs": {
       "check": "success"
     },
-    "finished_at": "2026-12-23T12:29:29.797Z",
+    "finished_at": "2026-12-24T12:37:56.680Z",
     "sha": "553dfd3a938f226acaaab8f27cf3473376d0c3db",
-    "url": "https://github.com/sharjeelhashmat/ck-site/actions/runs/51332335811"
+    "url": "https://github.com/sharjeelhashmat/ck-site/actions/runs/51586485188"
   },
   "runs": [
+    {
+      "run_id": 51586485188,
+      "run_attempt": 1,
+      "run_number": 61,
+      "event": "schedule",
+      "result": "success",
+      "jobs": {
+        "check": "success"
+      },
+      "finished_at": "2026-12-24T12:37:56.680Z",
+      "sha": "553dfd3a938f226acaaab8f27cf3473376d0c3db",
+      "url": "https://github.com/sharjeelhashmat/ck-site/actions/runs/51586485188"
+    },
     {
       "run_id": 51332335811,
       "run_attempt": 1,
