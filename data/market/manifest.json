@@ -1,20 +1,20 @@
 {
   "schema": 1,
-  "fetched_at": "2026-12-27T17:06:41.725Z",
+  "fetched_at": "2026-12-28T02:13:41.123Z",
   "source": "https://ck-lead-worker.sharjeelhashmat.workers.dev",
   "as_of": "2026-12-25",
   "as_of_by_source": {
     "dubai_transactions": "2026-12-25",
     "dubai_projects": "2026-12-01",
-    "abu_dhabi": "2026-12-27",
-    "dld_synced_at": "2026-12-27T16:55:16.672Z",
-    "adrec_synced_at": "2026-12-27T16:55:16.672Z"
+    "abu_dhabi": "2026-12-28",
+    "dld_synced_at": "2026-12-28T02:02:12.601Z",
+    "adrec_synced_at": "2026-12-28T02:02:12.601Z"
   },
   "files": {
     "status.json": {
       "endpoint": "GET /market/status",
       "raw_url": "https://raw.githubusercontent.com/sharjeelhashmat/ck-site/market-data/data/market/status.json",
-      "sha256": "c0fcd365e5c92f8c51861c6012d0929e4bc3e9591017de9f57c939ecf17da931"
+      "sha256": "cf252ff31c341a67eb8a017246481a049c9d72b780c80b2c64033c52399f985c"
     },
     "areas-ytd.json": {
       "endpoint": "GET /market/areas?period=ytd&view=latest",
@@ -29,7 +29,7 @@
     "launches.json": {
       "endpoint": "GET /market/launches?view=latest",
       "raw_url": "https://raw.githubusercontent.com/sharjeelhashmat/ck-site/market-data/data/market/launches.json",
-      "sha256": "00fd9d24ed53678c7213c82ac818378289ffb6d132d2e6dca9702f6b7b192973"
+      "sha256": "e97ddc2c4c79e06ad4a523d736684f1e457acbf1c086751ec36c1f348892e8ec"
     }
   }
 }
