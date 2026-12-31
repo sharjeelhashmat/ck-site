@@ -1,35 +1,35 @@
 {
   "schema": 1,
-  "fetched_at": "2026-12-30T17:49:19.601Z",
+  "fetched_at": "2026-12-31T02:41:02.738Z",
   "source": "https://ck-lead-worker.sharjeelhashmat.workers.dev",
-  "as_of": "2026-12-29",
+  "as_of": "2026-12-30",
   "as_of_by_source": {
-    "dubai_transactions": "2026-12-29",
+    "dubai_transactions": "2026-12-30",
     "dubai_projects": "2026-12-01",
-    "abu_dhabi": "2026-12-30",
-    "dld_synced_at": "2026-12-30T17:37:48.415Z",
-    "adrec_synced_at": "2026-12-30T17:37:48.415Z"
+    "abu_dhabi": "2026-12-31",
+    "dld_synced_at": "2026-12-31T02:29:33.491Z",
+    "adrec_synced_at": "2026-12-31T02:29:33.491Z"
   },
   "files": {
     "status.json": {
       "endpoint": "GET /market/status",
       "raw_url": "https://raw.githubusercontent.com/sharjeelhashmat/ck-site/market-data/data/market/status.json",
-      "sha256": "3ba713732aa5fdda495fa2ff5dc00bd20e95756209729a006d420792cf474083"
+      "sha256": "9571a9ec245eed043cbe70cf4242de90490dcf8afee6fb13bac15782c3707e67"
     },
     "areas-ytd.json": {
       "endpoint": "GET /market/areas?period=ytd&view=latest",
       "raw_url": "https://raw.githubusercontent.com/sharjeelhashmat/ck-site/market-data/data/market/areas-ytd.json",
-      "sha256": "7067dd7a122e42ad850cd5f95cf0927cc0148c775f1d63f71d370a9954b218dc"
+      "sha256": "9190f6da1a7fb25647f83f8eb7528213b4f3ceaed155da18523efc141072510d"
     },
     "areas-mtd.json": {
       "endpoint": "GET /market/areas?period=mtd&view=latest",
       "raw_url": "https://raw.githubusercontent.com/sharjeelhashmat/ck-site/market-data/data/market/areas-mtd.json",
-      "sha256": "f62edd7d4aab7b9b8b6dbb76cd8d5c2320f91494a59a52b840f353ea8f3fb452"
+      "sha256": "0431e790a9fe2dbf907acc569aeed9ace9615e535331eb92b9f5ea3fb2c4cb4a"
     },
     "launches.json": {
       "endpoint": "GET /market/launches?view=latest",
       "raw_url": "https://raw.githubusercontent.com/sharjeelhashmat/ck-site/market-data/data/market/launches.json",
-      "sha256": "c273ea1e6e1544764c4c3358b218eef54f743717a05b8c5f8c0f2cafbb63725d"
+      "sha256": "537d3e3f8c289d6ce60b007a568228f3dc725abdd1395f278e329fd8a4d17fff"
     }
   }
 }
