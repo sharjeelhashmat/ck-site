@@ -29,6 +29,15 @@ export interface BuildInput {
 
 export const q = (s: string) => `'${s.replace(/'/g, "''")}'`;
 const n = (x: number) => (Number.isFinite(x) ? String(Math.round(x * 100) / 100) : '0');
+/** A column of the newest stored ADREC row. */
+const lastAdrec = (col: string) => `(SELECT ${col} FROM market_stats WHERE source = 'adrec_ytd' ORDER BY fetched_at DESC LIMIT 1)`;
+/**
+ * The ADREC feed names no year, so the run stamps its own. A year to date restarts on 1 January: a reading in a new year
+ * that is not below the last stored total of the year before is still that old year, and is stored as such, dated
+ * 31 December. Evaluated in SQL, against the stored row.
+ */
+const adrecIsPriorYear = (a: AdrecYtd) =>
+  `COALESCE(json_extract(${lastAdrec('payload_json')}, '$.year') = ${a.year - 1} AND ${a.transaction_value_aed} >= json_extract(${lastAdrec('payload_json')}, '$.transaction_value_aed'), 0)`;
 const CHUNK = 200;
 // Cached bodies are a few hundred bytes each: 100 per statement stays well under D1's 100 KB statement limit.
 const CACHE_CHUNK = 100;
@@ -152,19 +161,21 @@ WHERE ${written};`);
     out.push(`INSERT INTO market_stats (id, source, payload_json, as_of, fetched_at) VALUES (${q(x.uuid())}, 'dld_projects', ${q(JSON.stringify(x.projects))}, ${q(x.projects.as_of)}, ${q(x.finishedAt)});`);
   }
   if (x.adrec) {
-    // Stored only when the figures differ from the last stored ones; as_of is the run date.
-    const payload = q(JSON.stringify(x.adrec));
+    // Stored only when the figures differ from the last stored ones; as_of is the run date (or the old year's end).
+    const old = adrecIsPriorYear(x.adrec);
+    const payload = `CASE WHEN ${old} THEN ${q(JSON.stringify({ ...x.adrec, year: x.adrec.year - 1 }))} ELSE ${q(JSON.stringify(x.adrec))} END`;
+    const asOf = `CASE WHEN ${old} THEN ${q(`${x.adrec.year - 1}-12-31`)} ELSE ${q(x.finishedAt.slice(0, 10))} END`;
     out.push(`INSERT INTO market_stats (id, source, payload_json, as_of, fetched_at)
-SELECT ${q(x.uuid())}, 'adrec_ytd', ${payload}, ${q(x.finishedAt.slice(0, 10))}, ${q(x.finishedAt)}
-WHERE COALESCE((SELECT payload_json FROM market_stats WHERE source = 'adrec_ytd' ORDER BY fetched_at DESC LIMIT 1), '') <> ${payload};`);
+SELECT ${q(x.uuid())}, 'adrec_ytd', ${payload}, ${asOf}, ${q(x.finishedAt)}
+WHERE COALESCE(${lastAdrec('payload_json')}, '') <> ${payload};`);
   }
   // /market/launches. Only when this run read both sources; otherwise the row is removed and the Worker computes the
-  // body live from the latest stored figures. ADREC figures are stored only when they change, so their as_of is read
-  // from the stored row (it may predate this run).
+  // body live from the latest stored figures. ADREC figures are stored only when they change, so their as_of and
+  // year are read from the stored row (it may predate this run).
   if (x.projects && x.adrec) {
     const abuDhabi = launchesAbuDhabi({ payload: x.adrec, as_of: '' });
     const body = q(JSON.stringify({ dubai: launchesDubai({ payload: x.projects, as_of: x.projects.as_of }), abu_dhabi: abuDhabi }));
-    const expr = abuDhabi ? `json_set(${body}, '$.abu_dhabi.as_of', (SELECT as_of FROM market_stats WHERE source = 'adrec_ytd' ORDER BY fetched_at DESC LIMIT 1))` : body;
+    const expr = abuDhabi ? `json_set(${body}, '$.abu_dhabi.as_of', ${lastAdrec('as_of')}, '$.abu_dhabi.year', json_extract(${lastAdrec('payload_json')}, '$.year'))` : body;
     out.push(`INSERT INTO market_cache (key, body, computed_at) VALUES (${q(cacheKey.launches)}, ${expr}, ${q(x.finishedAt)})
 ON CONFLICT(key) DO UPDATE SET body = excluded.body, computed_at = excluded.computed_at;`);
   } else {

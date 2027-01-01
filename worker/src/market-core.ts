@@ -144,6 +144,13 @@ export function yearToDate(rows: TotalsRow[], asOf: string) {
   return { sales_bn: bn(sales), total_bn: bn(sales + mortgages + gifts), mortgages_bn: bn(mortgages), as_of: asOf };
 }
 
+/**
+ * The date the year-to-date totals of a body run to. In January the latest complete year to date is the whole year before
+ * (as_of 2027-01-04: 2026-YTD12), so its totals are that year's too, never the first days of the new year under the old
+ * year's period. Every other body keeps the totals to as_of.
+ */
+export const totalsAsOf = (p: Period, asOf: string) => (p.id === ytdPeriod(asOf).id && p.endDate.slice(0, 4) < asOf.slice(0, 4) ? p.endDate : asOf);
+
 export interface ProjectsPayload { new_projects_90d: number; top_areas_90d: { area_en: string; count: number }[]; active_projects: number; pipeline_units?: number; as_of: string }
 export interface AdrecPayload { transaction_value_aed: number; sales_value_aed: number; mortgage_value_aed: number; year: number }
 
@@ -195,7 +202,7 @@ function periodFields(p: Period) {
 export function areasBody(p: Period, current: AreaSums[], prior: AreaSums[], totals: TotalsRow[], asOf: string): unknown | null {
   const { areas, total } = rankAreas(current, prior);
   if (total <= 0) return null;
-  return { ...periodFields(p), dubai: { ytd: yearToDate(totals, asOf), top8: areas.slice(0, 8), total_res_bn: bn(total), as_of: asOf } };
+  return { ...periodFields(p), dubai: { ytd: yearToDate(totals, totalsAsOf(p, asOf)), top8: areas.slice(0, 8), total_res_bn: bn(total), as_of: asOf } };
 }
 
 /** The 200 body of /market/area/<area_en> for every area with sales in the period (prior sums may cover all areas). */

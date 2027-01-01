@@ -539,7 +539,7 @@ export async function tryBackup(ctx: Ctx, dld: ValidDld) {
     : { tx: null, errors: [...dld.errors, b.error ?? 'backup failed'], notes: [], summary: 'failed' };
   const official = dld.waiting ? 'dld job: waiting for the UAE runner' : dld.errors.join('; ');
   const tx = { rowsTotal: b.rowsTotal, rowsBad: b.rowsBad, asOf: b.asOf, areaMonths: b.areaMonths, monthTotals: b.monthTotals, backup: { firstMonth: b.firstMonth } };
-  const months = Object.entries(b.months).map(([m, n]) => `${m}: ${n}`).join(', ');
+  const months = Object.entries(b.months).map(([m, n]) => `${m}: ${n}`).join(', ') + (b.notPublished ? `; ${b.notPublished}: not published yet` : '');
   return { tx, errors: [] as string[], notes: [`official DLD not delivered (${official}); backup written from ${BACKUP_CREDIT}, months from the official cutoff on (read ${months})`], summary: `written from ${b.firstMonth} (${months})` };
 }
 

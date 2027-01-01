@@ -16,7 +16,7 @@
 // missing. On top, a per-isolate memo answers repeated 200s for 10 minutes without touching D1.
 import {
   areaBodies, areasBody, cacheKey, lastCompleteMonth, launchesAbuDhabi, launchesDubai, MTD_ALIAS, mtdBody, parsePeriod, priorPeriod,
-  siteTargetMonth, YTD_ALIAS, ytdPeriod, ytdThrough,
+  siteTargetMonth, totalsAsOf, YTD_ALIAS, ytdPeriod, ytdThrough,
   type AdrecPayload, type AreaSums, type MarketResult, type Period, type ProjectsPayload, type TotalsRow,
 } from './market-core';
 import { safeError } from './log';
@@ -59,8 +59,9 @@ async function areaSums(db: D1Database, p: Period, area?: string): Promise<AreaS
 async function liveAreas(db: D1Database, p: Period): Promise<MarketResult> {
   const asOf = await latestAsOf(db);
   if (!asOf || asOf < p.endDate) return { status: 404, body: { ok: false, error: 'period_not_available' } };
+  const to = totalsAsOf(p, asOf);
   const totals = (await db.prepare('SELECT month, trans_group, value FROM dld_month_totals WHERE month >= ?1 AND month <= ?2')
-    .bind(`${asOf.slice(0, 4)}-01`, asOf.slice(0, 7)).all<TotalsRow>()).results ?? [];
+    .bind(`${to.slice(0, 4)}-01`, to.slice(0, 7)).all<TotalsRow>()).results ?? [];
   const body = areasBody(p, await areaSums(db, p), await areaSums(db, priorPeriod(p)), totals.map((r) => ({ ...r, value: Number(r.value) })), asOf);
   return body ? { status: 200, body: await withBackup(db, body) } : { status: 404, body: { ok: false, error: 'period_not_available' } };
 }
@@ -143,6 +144,13 @@ async function latestStat<T>(db: D1Database, source: 'dld_projects' | 'adrec_ytd
   try { return { payload: JSON.parse(r.payload_json) as T, as_of: r.as_of }; } catch { return null; }
 }
 
+/** The newest ADREC figures of `year` or an earlier year: the January update shows December, never days of the new year. */
+async function adrecThroughYear(db: D1Database, year: number): Promise<{ payload: AdrecPayload; as_of: string } | null> {
+  const r = await db.prepare("SELECT payload_json, as_of FROM market_stats WHERE source = 'adrec_ytd' AND json_extract(payload_json, '$.year') <= ?1 ORDER BY fetched_at DESC LIMIT 1")
+    .bind(year).first<{ payload_json: string; as_of: string }>();
+  if (!r) return null;
+  try { return { payload: JSON.parse(r.payload_json) as AdrecPayload, as_of: r.as_of }; } catch { return null; }
+}
 
 export async function marketLaunches(db: D1Database, latest = false): Promise<Served> {
   if (!latest) {
@@ -176,6 +184,7 @@ export type PublishResult =
  * whole month (as_of on or after its last day), this freezes the year to date, every area's year to date and
  * /market/launches into market_cache site:* keys in one atomic batch; they stay unchanged until next month. A month that
  * is not complete is never published: it waits (the monitor alerts) and is retried every 30 minutes.
+ * Abu Dhabi shows ADREC's newest figures of the published month's year (in January: the full year before).
  * Dubai totals stop at the month's last day too, so nothing on the website moves inside a month.
  */
 export async function publishMonthly(db: D1Database, now: Date): Promise<PublishResult> {
@@ -187,10 +196,10 @@ export async function publishMonthly(db: D1Database, now: Date): Promise<Publish
     return { status: 'waiting', month: target, detail: `the data runs to ${asOf ?? 'nothing yet'}, so ${target} is not complete` };
   }
   const p = ytdThrough(target);
-  const [cur, prior, totals, from, launches] = await Promise.all([
+  const [cur, prior, totals, from, launches, adrec] = await Promise.all([
     areaSums(db, p), areaSums(db, priorPeriod(p)),
     db.prepare('SELECT month, trans_group, value FROM dld_month_totals WHERE month >= ?1 AND month <= ?2').bind(p.firstMonth, p.lastMonth).all<TotalsRow>(),
-    backupFrom(db), marketLaunches(db, true),
+    backupFrom(db), marketLaunches(db, true), adrecThroughYear(db, Number(target.slice(0, 4))),
   ]);
   const rows = (totals.results ?? []).map((r) => ({ ...r, value: Number(r.value) }));
   const credit = (b: unknown) => (from && p.lastMonth >= from ? { ...(b as object), backup_from: from } : b);
@@ -198,7 +207,10 @@ export async function publishMonthly(db: D1Database, now: Date): Promise<Publish
   if (!areas) return { status: 'waiting', month: target, detail: `no Dubai sales recorded for ${p.id}` };
   const entries: [string, string][] = [[cacheKey.site.areas, JSON.stringify(credit(areas))]];
   for (const [area, b] of areaBodies(p, cur, prior, p.endDate)) entries.push([cacheKey.site.area(area), JSON.stringify(credit(b))]);
-  if (launches.status === 200) entries.push([cacheKey.site.launches, 'text' in launches ? launches.text : JSON.stringify(launches.body)]);
+  if (launches.status === 200) {
+    const body = ('text' in launches ? JSON.parse(launches.text) : launches.body) as object;
+    entries.push([cacheKey.site.launches, JSON.stringify({ ...body, abu_dhabi: launchesAbuDhabi(adrec) })]);
+  }
   entries.push([cacheKey.site.month, target]); // last: the marker of a complete publish
   const iso = now.toISOString();
   // D1: at most 100 bound parameters per statement, so 30 rows (90 parameters) per INSERT; one atomic batch.

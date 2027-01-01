@@ -456,6 +456,23 @@ describe('SQL generation', () => {
     expect(d.prepare("SELECT as_of FROM market_stats WHERE source = 'adrec_ytd' ORDER BY fetched_at").all()).toEqual([{ as_of: '2026-10-16' }, { as_of: '2026-10-18' }]);
   });
 
+  it('ADREC names no year: last year\'s total read in January stays last year, a restarted one is the new year', () => {
+    const d = db();
+    const adrec = { transaction_value_aed: 224e9, sales_value_aed: 156e9, mortgage_value_aed: 61e9, year: 2026 };
+    const a = aggregate();
+    const stored = () => (d.prepare("SELECT payload_json AS p, as_of FROM market_stats WHERE source = 'adrec_ytd' ORDER BY fetched_at").all() as { p: string; as_of: string }[]).map((r) => [JSON.parse(r.p).year, JSON.parse(r.p).transaction_value_aed, r.as_of]);
+    d.exec(sqlFor(a, { adrec, finishedAt: '2026-12-31T17:50:00.000Z' }));
+    d.exec(sqlFor(a, { adrec: { ...adrec, year: 2027 }, finishedAt: '2027-01-02T02:30:00.000Z' })); // unchanged: no new row
+    expect(stored()).toEqual([[2026, 224e9, '2026-12-31']]);
+    d.exec(sqlFor(a, { adrec: { ...adrec, transaction_value_aed: 225e9, year: 2027 }, projects: { new_projects_90d: 2, top_areas_90d: [{ area_en: 'Alpha', count: 2 }], active_projects: 5, pipeline_units: 10, as_of: '2026-12-01' }, finishedAt: '2027-01-03T02:30:00.000Z' }));
+    expect(stored()[1]).toEqual([2026, 225e9, '2026-12-31']);
+    const body = JSON.parse((d.prepare("SELECT body FROM market_cache WHERE key = 'launches'").get() as { body: string }).body);
+    expect([body.abu_dhabi.year, body.abu_dhabi.as_of]).toEqual([2026, '2026-12-31']);
+    d.exec(sqlFor(a, { adrec: { ...adrec, transaction_value_aed: 2e9, year: 2027 }, finishedAt: '2027-01-06T02:30:00.000Z' }));
+    d.exec(sqlFor(a, { adrec: { ...adrec, transaction_value_aed: 3e9, year: 2027 }, finishedAt: '2027-01-07T02:30:00.000Z' }));
+    expect(stored().slice(2)).toEqual([[2027, 2e9, '2027-01-06'], [2027, 3e9, '2027-01-07']]);
+  });
+
   it('stores no raw rows and no project or developer names', () => {
     expect(sqlFor(aggregate())).not.toMatch(/Synthetic Master|instance_date|actual_worth/);
   });

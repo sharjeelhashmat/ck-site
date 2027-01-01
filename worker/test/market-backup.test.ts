@@ -88,8 +88,32 @@ describe('backup download', () => {
     expect(thin.ok).toBe(false);
     expect(thin.error).toMatch(/only 10 rows for a complete month/);
     const good = await readBackup({ ...quiet, fetch: serve(BACKUP_MIN_ROWS_FULL_MONTH) }, '2026-12-11');
-    expect([good.ok, good.firstMonth, good.asOf]).toEqual([true, '2026-09', '2026-12-10']);
-    expect(good.months).toEqual({ '2026-09': 5000, '2026-10': 5000, '2026-11': 5000, '2026-12': 1 });
+    expect([good.ok, good.firstMonth, good.asOf]).toEqual([true, '2025-12', '2026-12-10']); // 12 months back
+    expect(Object.keys(good.months)).toEqual(backupMonths('2026-12-11', 12));
+    expect([good.months['2025-12'], good.months['2026-12']]).toEqual([5000, 1]);
+  });
+
+  const files = (missing: string[], over: Record<string, () => Response> = {}) => async (url: string) => {
+    const m = url.slice(-15, -8);
+    return over[m]?.() ?? (missing.includes(m) ? new Response('', { status: 404 }) : gz(file(m, filler(BACKUP_MIN_ROWS_FULL_MONTH))));
+  };
+
+  it('a 404 for the current month only means "not published yet": the earlier months are still used', async () => {
+    const r = await readBackup({ ...quiet, fetch: files(['2027-01']) }, '2027-01-01');
+    expect([r.ok, r.asOf, r.notPublished, Object.keys(r.months).at(-1)]).toEqual([true, '2026-12-02', '2027-01', '2026-12']);
+    const past = await readBackup({ ...quiet, fetch: files(['2026-12']) }, '2027-01-01');
+    expect([past.ok, past.error]).toEqual([false, 'backup 2026-12: datadubai.ae/data/dld/m/t/2026-12.json.gz returned HTTP 404']);
+    for (const bad of [() => new Response('', { status: 503 }), () => new Response('<html>')]) {
+      expect((await readBackup({ ...quiet, fetch: files([], { '2027-01': bad }) }, '2027-01-01')).ok).toBe(false);
+    }
+  });
+
+  it('an older file that is missing, thin or malformed only ends the extension and leaves nothing behind', async () => {
+    for (const bad of [() => new Response('', { status: 404 }), () => gz(file('2026-07', filler(10))), () => gz(file('2026-06', []))]) {
+      const r = await readBackup({ ...quiet, fetch: files([], { '2026-07': bad }) }, '2027-01-10');
+      expect([r.ok, r.firstMonth, Object.keys(r.months)[0], r.monthTotals[0]!.month]).toEqual([true, '2026-08', '2026-08', '2026-08']);
+      expect(r.rowsTotal).toBe(6 * BACKUP_MIN_ROWS_FULL_MONTH);
+    }
   });
 
   it('the credit gate: the Worker must name dld_source and the site (or a chunk its scripts import) must carry the credit', async () => {
@@ -211,6 +235,32 @@ describe('apply with the backup', () => {
     expect(r.summary.notes).toMatch(/adrec: .*HTTP 503 \(Abu Dhabi figures kept from the last good read\)/);
     d.exec(r.sql);
     expect(d.prepare('SELECT ok, dld_status, adrec_ok FROM market_sync_runs WHERE run_id = ?').get(r.runId)).toEqual({ ok: 1, dld_status: 'written_backup', adrec_ok: 0 });
+    d.exec(checkSql(r.runId, 'now'));
+  });
+
+  const on = (now: string, adrec: unknown, missing: string[]): Ctx => ({ ...ctx(true), now: () => new Date(now), fetch: async (u: string | Request | URL) => {
+    const url = String(u);
+    if (url.startsWith('https://datadubai.ae/')) return missing.includes(url.slice(-15, -8)) ? new Response('', { status: 404 }) : gz(file(url.slice(-15, -8), filler(BACKUP_MIN_ROWS_FULL_MONTH)));
+    return url.includes('adrec') ? new Response(JSON.stringify(adrec)) : site(true)(url);
+  } });
+
+  it('1 Jan 2027 (run 165): no January file and an unreadable ADREC answer: December is written and the check passes', async () => {
+    const d = db();
+    d.exec(official('off-1', '2026-11-26', months('2025-01', '2026-11')));
+    const r = await runApply(on('2027-01-01T02:39:00Z', [], ['2027-01']), readDld('market-dld.json', 'skipped', '', '2027-01-01'));
+    expect(r.summary.errors).toBe('none');
+    expect(r.summary.notes).toMatch(/2027-01: not published yet\).*adrec: unexpected response shape/);
+    d.exec(r.sql);
+    expect(d.prepare('SELECT ok, dld_status, as_of FROM market_sync_runs WHERE run_id = ?').get(r.runId)).toEqual({ ok: 1, dld_status: 'written_backup', as_of: '2026-12-02' });
+    d.exec(checkSql(r.runId, 'now'));
+  });
+
+  it('March 2027 with official data still ending in November 2026: the backup reaches it and is written', async () => {
+    const d = db();
+    d.exec(official('off-1', '2026-11-26', months('2025-01', '2026-11')));
+    const r = await runApply(on('2027-03-10T02:39:00Z', adrecFeed, []), readDld('market-dld.json', 'skipped', '', '2027-03-10'));
+    d.exec(r.sql);
+    expect(d.prepare('SELECT ok, dld_status FROM market_sync_runs WHERE run_id = ?').get(r.runId)).toEqual({ ok: 1, dld_status: 'written_backup' });
     d.exec(checkSql(r.runId, 'now'));
   });
 
