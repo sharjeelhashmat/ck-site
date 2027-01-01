@@ -3,15 +3,15 @@
   "author": "Sharjeel Hashmat",
   "reviewer": "Sharjeel Hashmat",
   "publishedOn": "2026-09-21",
-  "updatedOn": "2026-11-05",
+  "updatedOn": "2027-01-01",
   "geography": "Dubai",
   "slug": "does-rising-transaction-value-mean-rising-prices",
   "series": "Market Myth",
   "title": "Myth: rising transaction value means rising prices",
-  "description": "Dubai transaction value rose 31% in Q1 2026 while the number of transactions rose 6%. Value is a total, not a price, and the two can move apart.",
+  "description": "Dubai transaction value rose 31% in Q1 2026 while the number of deals rose 6%. By Q3, home sales value was down 46%. None of these figures is a price.",
   "topic": "Reading market headlines",
   "confidence": "High",
-  "reviewBy": "2026-12-21",
+  "reviewBy": "2027-04-01",
   "body": [
     {
       "h": "The myth"
@@ -37,6 +37,85 @@
       ]
     },
     {
+      "h": "Then the gap ran the other way"
+    },
+    {
+      "p": "The Dubai Land Department's transaction records show the value of home sales rising in the first quarter of 2026, then falling well below 2025 in every period since. October is the latest complete month in the official records used here.",
+      "src": [
+        4
+      ]
+    },
+    {
+      "table": {
+        "head": [
+          "Period",
+          "2025 (AED bn)",
+          "2026 (AED bn)",
+          "Change"
+        ],
+        "rows": [
+          [
+            "Q1 (Jan to Mar)",
+            "96.5",
+            "107.5",
+            "+11%"
+          ],
+          [
+            "Q2 (Apr to Jun)",
+            "112.4",
+            "75.4",
+            "−33%"
+          ],
+          [
+            "Q3 (Jul to Sep)",
+            "126.7",
+            "68.9",
+            "−46%"
+          ],
+          [
+            "October",
+            "42.4",
+            "21.3",
+            "−50%"
+          ]
+        ]
+      },
+      "chart": {
+        "title": "Dubai residential sales value by period, 2025 against 2026, in AED billion",
+        "source": "Dubai Land Department, Real Estate Transactions open data",
+        "period": "Residential sales value in AED bn, each period of 2025 against the same months of 2026, as the records stood on 26 November 2026",
+        "label": 0,
+        "earlier": {
+          "label": "2025",
+          "col": 1
+        },
+        "later": {
+          "label": "2026",
+          "col": 2
+        },
+        "change": 3
+      },
+      "src": [
+        4
+      ]
+    },
+    {
+      "p": "Look at the first quarter twice. The headline release counts all real estate transactions and shows value up 31%. Counting residential sales only, the same quarter shows a rise of 11%. Same city, same three months, two different answers, and neither one is a price.",
+      "src": [
+        1,
+        4
+      ]
+    },
+    {
+      "p": "The falls work the same way. A 46% drop in value does not mean homes lost 46% of their price. Fewer deals, smaller deals and lower prices can each pull the total down, and the total does not say which one did.",
+      "src": [
+        4
+      ]
+    },
+    {
+      "p": "The records are revised as registrations arrive, so these figures differ slightly from those in [Dubai 2026 so far: what the official numbers show](/insights/dubai-2026-so-far-official-numbers), which used the records as they stood on 30 October 2026."
+    },
+    {
       "h": "Why value is not price"
     },
     {
@@ -56,15 +135,6 @@
       "p": "The Dubai Land Department publishes a residential price index, but its own page says the index should not be used for pricing and investment decision making. That is a reason to check transactions in your own building.",
       "src": [
         2
-      ]
-    },
-    {
-      "h": "Update, 5 November 2026"
-    },
-    {
-      "p": "The same gap now runs the other way. The Dubai Land Department's transaction records show Dubai residential sales value fell 33% in Q2 2026 and 46% in Q3 2026 against the same quarters of 2025. That is a fall in value, the total of deals, and on its own it does not tell you that prices fell by as much. The quarter-by-quarter figures are in [Dubai 2026 so far: what the official numbers show](/insights/dubai-2026-so-far-official-numbers).",
-      "src": [
-        4
       ]
     }
   ],
@@ -91,16 +161,18 @@
       "publishedOn": "2026-04-09"
     },
     {
-      "name": "Dubai Land Department, Real Estate Transactions open data via Data.Dubai (Open Data Licence): residential sales by registration date, 1 January 2025 to 30 October 2026, aggregated by Sharjeel Hashmat",
+      "name": "Dubai Land Department, Real Estate Transactions open data via Data.Dubai (Open Data Licence): residential sales by registration date, January 2025 to October 2026, as the records stood on 26 November 2026, aggregated by Sharjeel Hashmat",
       "tier": 1,
       "url": "https://data.dubai/en/l/470061",
-      "verifiedOn": "2026-11-05",
+      "verifiedOn": "2027-01-01",
       "undated": true
     }
   ],
   "draftNotes": [
     "Every figure is from the DLD Q1 release and the Dubai Media Office copy of it, both re-read on 2026-09-21: AED 252 billion, +31%, 60,303 transactions, +6%, released 9 April 2026.",
     "\"About five times as fast\" is 31% divided by 6%. The release does not define \"transactions\" beyond \"real estate transactions\" and lists 718,160 \"procedures\" separately, so I did not compute an average deal size.",
-    "The quote about the price index is from the DLD page's own disclaimer: \"should not be used for any commercial purposes, including pricing and investment decision making or performance measurement.\" The page calls its index the DRHPI."
+    "The quote about the price index is from the DLD page's own disclaimer: \"should not be used for any commercial purposes, including pricing and investment decision making or performance measurement.\" The page calls its index the DRHPI.",
+    "Refresh 2027-01-01: table from the site's D1 aggregates (Worker /market/areas, total_res_bn), read 2027-01-01: 2025 Q1 96.49, Q2 112.42, Q3 126.67; 2026 Q1 107.51, Q2 75.35, Q3 68.86. October is Jan to Oct less Jan to Sep: 2025 377.95 - 335.58 = 42.37; 2026 273.03 - 251.72 = 21.31. The last official DLD write was 2026-12-01 (as_of 2026-11-26) and its Jan to Oct 2026 total, 273.03, still matches. November and December 2026 are left out (table values are rounded to one decimal): they come from the Data Dubai backup (tier 3), and December is partial.",
+    "The DLD and Dubai Media Office pages keep verifiedOn 2026-09-21: on 2027-01-01 dubailand.gov.ae refused this check with its Cloudflare block (HTTP 403). Stored copies of unknown date, read the same day, show the same Q1 figures and the same index disclaimer."
   ]
 }

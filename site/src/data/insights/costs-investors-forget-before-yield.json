@@ -3,16 +3,16 @@
   "author": "Sharjeel Hashmat",
   "reviewer": "Sharjeel Hashmat",
   "publishedOn": "2026-09-21",
-  "updatedOn": "2026-09-21",
+  "updatedOn": "2027-01-01",
   "geography": "Dubai",
   "slug": "costs-investors-forget-before-yield",
   "series": "Before You Buy",
   "title": "The costs investors forget before they calculate yield",
-  "description": "Registration fees and service charges turn a 7.0% gross yield into 5.66% in the worked example below. Mortgage fees would lower it further. Here is what the Dubai Land Department lists.",
-  "metaDescription": "Registration fees and service charges turn a 7.0% gross yield into 5.66% in the worked example. Here is what the Dubai Land Department lists.",
+  "description": "Registration fees and service charges turn a 7.0% gross yield into 5.66% in the worked example below, or 5.56% if the buyer pays both registration fees. Mortgage fees would lower it further. Here is what the Dubai Land Department lists.",
+  "metaDescription": "A 7.0% gross yield becomes 5.66% after costs in the worked example, or 5.56% if the buyer pays both registration fees. What the Dubai Land Department lists.",
   "topic": "Acquisition costs and net yield",
   "confidence": "High",
-  "reviewBy": "2026-12-21",
+  "reviewBy": "2027-06-30",
   "body": [
     {
       "h": "The number on the brochure is gross"
@@ -24,7 +24,7 @@
       "h": "What you pay to register the purchase"
     },
     {
-      "p": "The Dubai Land Department's sale registration page lists a fee of 2% of the sale value for the seller and 2% of the sale value for the buyer. It also lists fixed fees (AED 250 for the title deed certificate, AED 250 for villas and apartments, AED 10 knowledge fee, AED 10 innovation fee, and map fees) and a service partner fee of AED 4,000 plus VAT when the sale value is AED 500,000 or more, or AED 2,000 plus VAT below that. Your contract says who bears each fee, so read it before you count them.",
+      "p": "The Dubai Land Department's sale registration page lists a fee of 2% of the sale value for the seller and 2% of the sale value for the buyer. It also lists fixed fees (AED 250 for the title deed certificate, AED 250 for villas and apartments, AED 10 knowledge fee, AED 10 innovation fee, and map fees) and a service partner fee of AED 4,000 plus VAT when the sale value is AED 500,000 or more, or AED 2,000 plus VAT below that. Together the two shares come to 4%. Your contract says who bears each one, so read it before you count them.",
       "src": [
         1
       ]
@@ -48,6 +48,12 @@
       ]
     },
     {
+      "p": "Off plan buyers can owe them before they hold the keys. Dubai's Rental Disputes Center announced a principle in October 2025 for units sold in instalments that are complete but not yet registered in the buyer's name. The buyer named in the preliminary register owes service charges from the project's completion date, or from the date the buyer defaulted on payments.",
+      "src": [
+        5
+      ]
+    },
+    {
       "p": "RERA's Service Charge Index lets you look up the approved charges by project, property use and year. Check it before you price a unit, not after.",
       "src": [
         4
@@ -57,7 +63,7 @@
       "h": "What it does to a yield: an illustration"
     },
     {
-      "p": "This is a made-up property to show the arithmetic, not a real listing. Price AED 1,000,000. Annual rent AED 70,000. Annual service charge AED 12,000. Acquisition cost includes one 2% registration fee (AED 20,000) and the AED 4,000 service partner fee, before VAT and the small fixed fees.",
+      "p": "This is a made-up property to show the arithmetic, not a real listing. Price AED 1,000,000. Annual rent AED 70,000. Annual service charge AED 12,000. Total cost adds the AED 4,000 service partner fee and the registration fee: AED 20,000 if you pay one 2% share, AED 40,000 if your contract puts both on you. VAT and the small fixed fees are left out.",
       "illustration": true
     },
     {
@@ -82,10 +88,16 @@
             "5.80%"
           ],
           [
-            "After service charge, on total cost",
+            "After service charge, on total cost with one 2% fee",
             "AED 58,000",
             "AED 1,024,000",
             "5.66%"
+          ],
+          [
+            "After service charge, on total cost with both fees",
+            "AED 58,000",
+            "AED 1,044,000",
+            "5.56%"
           ]
         ]
       },
@@ -135,12 +147,21 @@
       "url": "https://dubailand.gov.ae/en/eservices/service-charge-index-overview/",
       "verifiedOn": "2026-09-21",
       "undated": true
+    },
+    {
+      "name": "Dubai Rental Disputes Center: new legal principle on real estate service fees",
+      "tier": 1,
+      "url": "https://rdc.gov.ae/en/news-events/dubai-s-rental-disputes-center-establishes-a-new-legal-principle-on-real-estate-service-fees/",
+      "verifiedOn": "2027-01-01",
+      "publishedOn": "2025-10-02"
     }
   ],
   "draftNotes": [
     "All fees, the Article 16(b) wording, the tenant non-discharge sentence, the 6 Jan 2020 date and the Service Charge Index description were re-read from the four DLD pages on 2026-09-21 and match. The DLD fee pages are undated, so re-check before each rebuild.",
     "Fee figures were read from the three DLD pages by page extraction on 2026-09-21. Open each page yourself before approving; fees change and the pages are undated.",
     "The DLD sale page lists 2% for the seller and 2% for the buyer. I did not assume who pays in practice; the article tells the reader to check the contract.",
-    "The example uses made-up numbers and says so. VAT and the small fixed fees are excluded and stated as excluded."
+    "The example uses made-up numbers and says so. VAT and the small fixed fees are excluded and stated as excluded.",
+    "Refresh 2027-01-01: the worked example now also shows the buyer paying both 2% shares: 58,000 / 1,044,000 = 5.56%. Added the Rental Disputes Center principle of 2 October 2025. Review window moved to 180 days (evergreen explainer, Rules 8c.7).",
+    "The four DLD pages keep verifiedOn 2026-09-21: on 2027-01-01 dubailand.gov.ae refused this check with its Cloudflare block (HTTP 403). Stored copies of unknown date, read the same day, show the same fees and wording. The Rental Disputes Center release was also read from a stored copy; it is a dated release (2 October 2025)."
   ]
 }

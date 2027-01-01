@@ -191,7 +191,7 @@ test('21: insight pages are og:type article with an Article node; other pages ar
   const g = ldOf(a)['@graph'];
   const art = g.find((n) => n['@type'] === 'Article');
   assert.deepEqual(art, {
-    '@type': 'Article', headline: 'The costs investors forget before they calculate yield', datePublished: '2026-09-21', dateModified: '2026-09-21',
+    '@type': 'Article', headline: 'The costs investors forget before they calculate yield', datePublished: '2026-09-21', dateModified: '2027-01-01',
     author: { '@id': 'https://www.sharjeelhashmat.com/#person' }, mainEntityOfPage: 'https://www.sharjeelhashmat.com/insights/costs-investors-forget-before-yield',
   });
   assert.match(read('about.html'), /<meta property="og:type" content="website">/);
