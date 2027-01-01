@@ -151,11 +151,17 @@ test('soft launch: the Privacy page carries the Meta lead form sentences and the
   const main = h.match(/<main id="main">([\s\S]*?)<\/main>/)[1];
   const t = textOf(main).replace(/\s+/g, ' ');
   for (const s of [
-    'Last updated: 28 November 2026',
+    'Last updated: 1 January 2027',
+    'operated as a personal brand by Sharjeel Hashmat, a property consultant',
+    'are deleted 24 months after the enquiry',
+    'a duplicate are deleted after 30 days',
+    'is deleted after 12 months',
+    'the comment is deleted after 180 days',
     'It also covers details you send me through my property enquiry forms on Facebook and Instagram (Meta lead forms).',
     'If you submit a Meta lead form, I collect the details in it: name, phone, email, and your answers about budget, timing, funds and who you are buying for.',
     "If you ask me to register an expression of interest or reserve a unit, I share the details needed for that with the project's developer and the licensed brokerage I work through. I don't sell your data or share it for anyone else's marketing.",
   ]) assert.ok(t.includes(s), s.slice(0, 60));
+  assert.doesNotMatch(t, /freelance/i);
   for (const m of main.matchAll(/href="([^"]+)"/g)) assert.match(m[1], /^(mailto|tel):/, m[1]);
   assert.doesNotMatch(h, /<form\b/i);
   // No page links to it (<a>), the footer included; its own canonical and og:url on a public build are not links.

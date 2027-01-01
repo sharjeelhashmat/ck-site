@@ -90,3 +90,12 @@ In Dubai the agency holds the ORN (RERA Office Registration Number) and the brok
 | Email affiliation line (replies, newsletter welcome) | "<agency> · BRN <n>" | "<agency> · ORN <orn> · BRN <brn>" |
 
 A public build now also requires the broker's BRN (`brokerBrn`), as Dubai advertising shows both numbers. The Privacy sentence in `src/lib/legal.ts` is unchanged (lawyer hold).
+
+## K. Privacy: employment wording and retention periods: APPROVED by the owner 1 January 2027
+The owner approved these two corrections before the lawyer's review, as a one-time exception to the lawyer-first rule. Every other change to the Privacy and Terms text still waits for the lawyer. Privacy date becomes 1 January 2027.
+| Where | Before | After |
+|---|---|---|
+| Privacy section 1 | "Sharjeel Hashmat, a freelance property consultant" | "Sharjeel Hashmat, a property consultant" |
+| Privacy section 6 | No periods: "for as long as reasonably necessary" | Enquiries 24 months (investor profiles too, named only when that form is switched on); spam, test and duplicate enquiries 30 days; event log 12 months; unsubscribe comments 180 days; an unsubscribed address is replaced by its hash after 24 months (Rules 8d v5.1, as `worker/src/retention.ts` applies them). The old sentence now covers only other enquiry data, such as Meta lead form details and correspondence. |
+
+`PRIVACY_RETENTION_REQUIRED` in `site/scripts/readiness.mjs` is now true, so a build that loses a period fails.

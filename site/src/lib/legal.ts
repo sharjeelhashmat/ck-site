@@ -13,7 +13,10 @@ const mail = `<a href="mailto:${SITE.email}">${SITE.email}</a>`;
 // Move this date whenever the published Privacy text changes (owner approval required for every change).
 // 27 September 2026: newsletter disclosures in sections 2, 4 and 5, and the analytics sentence in section 5.
 // 28 November 2026: Meta lead forms in sections 1 and 2, and sharing for an expression of interest or reservation in section 5.
-export const PRIVACY_UPDATED = '28 November 2026';
+// 1 January 2027: section 1 no longer says "freelance", and section 6 states the retention periods (Rules 8d v5.1, the same
+// periods worker/src/retention.ts applies). Owner approved these two corrections before the lawyer's review, as a one-time
+// exception; any other change to this text still waits for the lawyer.
+export const PRIVACY_UPDATED = '1 January 2027';
 
 // Section 5 analytics sentence follows the build: it names Cloudflare Web Analytics only when the beacon is actually on
 // (ANALYTICS_TOKEN is set), so the policy is true before and after CF_ANALYTICS_TOKEN is configured.
@@ -24,7 +27,7 @@ export const PRIVACY: LegalSection[] = [
   {
     h: '1. Who this policy covers',
     p: [
-      `This policy applies to sharjeelhashmat.com and describes how ${SITE.name} ("I", "me"), as the data controller, collects, uses and stores personal data from visitors, enquirers and clients in connection with UAE real estate services. This site is operated as a personal brand by ${SITE.name}, a freelance property consultant${AFFILIATION_LINE ? ` working with ${SITE.brokerage}; the BRN registration reference is shown in the site's footer and About page for regulatory purposes` : ''}. It also covers details you send me through my property enquiry forms on Facebook and Instagram (Meta lead forms).`,
+      `This policy applies to sharjeelhashmat.com and describes how ${SITE.name} ("I", "me"), as the data controller, collects, uses and stores personal data from visitors, enquirers and clients in connection with UAE real estate services. This site is operated as a personal brand by ${SITE.name}, a property consultant${AFFILIATION_LINE ? ` working with ${SITE.brokerage}; the BRN registration reference is shown in the site's footer and About page for regulatory purposes` : ''}. It also covers details you send me through my property enquiry forms on Facebook and Instagram (Meta lead forms).`,
     ],
   },
   {
@@ -61,7 +64,9 @@ export const PRIVACY: LegalSection[] = [
   {
     h: '6. Retention',
     p: [
-      `Enquiry data is retained for as long as reasonably necessary to service your enquiry and maintain business and regulatory records (including any records DLD/RERA rules require me to keep in connection with a transaction), and is deleted or anonymized once no longer needed for those purposes, or earlier on request under Section 8 — except where I'm legally required to keep it for longer.`,
+      `Enquiries sent through this site${PROFILE_ENABLED ? ', and any investor profile added to them,' : ''} are deleted 24 months after the enquiry. Enquiries marked as spam, a test or a duplicate are deleted after 30 days. The site's event log (a technical record of what happened to each form submission) is deleted after 12 months.`,
+      `If you leave a written comment when you unsubscribe from the newsletter, the comment is deleted after 180 days. 24 months after you unsubscribe, your email address in the subscriber record is replaced by its coded (hashed) copy, so that your opt-out still holds.`,
+      `Any other enquiry data, such as Meta lead form details and our correspondence, is retained for as long as reasonably necessary to service your enquiry and maintain business and regulatory records (including any records DLD/RERA rules require me to keep in connection with a transaction), and is deleted or anonymized once no longer needed for those purposes. You can ask for earlier deletion under Section 8. I keep data for longer than the periods above only where I'm legally required to.`,
     ],
   },
   {
