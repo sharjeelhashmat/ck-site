@@ -50,7 +50,6 @@ export function smokeVars(unsubSecret: string): Record<string, string> {
     OUTBOUND_REPLIES: 'on',
     OUTBOUND_NEWSLETTER: 'on',
     OUTBOUND_ALERTS: 'off',
-   
     TURNSTILE_SECRET: '1x0000000000000000000000000000000AA',
     ALLOW_TEST_TURNSTILE: 'yes',
     UNSUB_SECRET: unsubSecret,
