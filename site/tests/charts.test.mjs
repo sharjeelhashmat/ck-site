@@ -367,7 +367,7 @@ test('every published comparison table in src/data/insights declares a valid cha
       assert.deepEqual(checkChartSpec(b.table, b.chart), [], `${a.slug} block ${i + 1}`);
     });
   }
-  assert.equal(n, 2, 'the November article: the quarter table and the Q3 top 8 table');
+  assert.equal(n, 3, 'the November article (the quarter table and the Q3 top 8 table) and the Market Myth period table');
 });
 
 test('the Q3 top 8 chart: Q3 2025 values are chart-only and every one agrees with the published change', () => {
@@ -407,7 +407,7 @@ test('build: each Insights comparison table has its cards above it, one per row,
       for (const [side, s] of [['earlier', b.chart.earlier], ['later', b.chart.later]]) {
         if ('col' in s) assert.deepEqual(rows.map((r) => r[`${side}Text`]), b.table.rows.map((r) => r[s.col]), `${a.slug}: ${side} values are the table column`);
       }
-      assert.equal(decodeEntities(src), `Source: ${b.chart.source} <a href="#src-1">[1]</a>. ${b.chart.period}.`);
+      assert.equal(decodeEntities(src), `Source: ${b.chart.source} ${b.src.map((s) => `<a href="#src-${s}">[${s}]</a>`).join(' ')}. ${b.chart.period}.`);
       // The table below the cards is exactly the data.
       const cells = [...table.matchAll(/<td>([^<]*)<\/td>/g)].map((m) => decodeEntities(m[1]));
       assert.deepEqual(cells, b.table.rows.flat(), `${a.slug} table ${k + 1} unchanged`);
@@ -415,7 +415,7 @@ test('build: each Insights comparison table has its cards above it, one per row,
     });
     assert.doesNotMatch(h, /chart\.js|chartjs|d3\.v|echarts|highcharts|apexcharts|<canvas/i, `${a.slug}: no chart library`);
   }
-  assert.equal(grids, 2);
+  assert.equal(grids, 3);
 });
 
 test('build: renderTableCards is what the page shows', () => {
@@ -448,7 +448,7 @@ test('guard: no comparison table on any built page ships without its cards (or a
       if (gap) assert.equal(adHasPrior, false, `${f}: adrec-areas.json has prior_value_bn, so the table needs its cards`);
     }
   }
-  assert.equal(tables, 2, `${tables} comparison tables: the 2 in the November Insights article`);
+  assert.equal(tables, 3, `${tables} comparison tables: 2 in the November Insights article, 1 in the Market Myth article`);
 });
 
 test('guard: no comparison table section outside an Insights article: /areas compares in its cards only', () => {
@@ -481,7 +481,7 @@ test('guard: no standalone chart block ships on any page: every chart is inside 
     assert.deepEqual(outsideCards(h), [], `${f.slice(dist.length)}: a chart outside a card`);
     charts += (h.match(/data-chart="bars"/g) ?? []).length;
   }
-  assert.equal(charts, 4 + 4 + 12, `${charts} built charts: /areas Abu Dhabi 4, the 4 Abu Dhabi guides, Insights 4 + 8`);
+  assert.equal(charts, 4 + 4 + 16, `${charts} built charts: /areas Abu Dhabi 4, the 4 Abu Dhabi guides, Insights 4 + 8 + 4`);
   // And what the browser renders (/areas Dubai, the Dubai guides).
   for (const h of [liveTop(), renderGuideCard('dubai', { period: LIVE.period, name: 'Dubai Marina', dldArea: 'Marsa Dubai', area: dubaiRows(LIVE)[6] })]) {
     assert.ok(h.includes('data-chart="bars"'));
