@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { GOLIVE_TEST } from './helpers/golive.mjs';
 import { BUILD, PERSON_IDS, SITEMAP_LINE, leadCaptureDist } from './helpers/build-mode.mjs';
 import { checkArticle } from '../src/lib/intel.mjs';
+import { loadPublic } from '../src/lib/intel-data.mjs';
 import { pageTitle } from '../src/lib/seo.mjs';
 import { jsonLd } from '../src/lib/jsonld.mjs';
 import { decodeEntities, stripScripts, stripTags } from '../scripts/html-text.mjs';
@@ -70,11 +71,14 @@ test('22: public build is unchanged: robots advertises the sitemap, no X-Robots-
   for (const p of ['/areas', '/areas/downtown-dubai', '/areas/hudayriyat-island', '/areas/zayed-city', '/buy', '/invest', '/investment-approach', '/contact']) {
     assert.match(s, new RegExp(p + '<'), p);
   }
-  // Three published articles (November 2026): Insights and every published article enter the sitemap (decision 5);
-  // archived ones never do.
+  // Insights and every published article enter the sitemap together, and only while enough articles are inside their review
+  // date (decision 5); archived ones never do. The expectation follows that rule on the build's own date: a fixed list
+  // failed every CI run once two articles passed their review date (21 Dec 2026) with nothing wrong in the build.
+  const live = loadPublic().insightsLive;
   for (const p of ['/insights', '/insights/costs-investors-forget-before-yield', '/insights/does-rising-transaction-value-mean-rising-prices', '/insights/dubai-2026-so-far-official-numbers']) {
-    assert.match(s, new RegExp(p + '<'), p);
+    (live ? assert.match : assert.doesNotMatch)(s, new RegExp(p + '<'), p);
   }
+  assert.match(readFileSync(join(out, 'insights.html'), 'utf8'), live ? /<meta name="robots" content="index,follow/ : /<meta name="robots" content="noindex/);
   assert.doesNotMatch(s, /dubai-q1-2026-who-is-buying|dubai-august-2026-market-view/);
 });
 
