@@ -1,21 +1,35 @@
 {
   "workflow": "deploy",
-  "updated_at": "2026-12-16T10:12:06.463Z",
+  "updated_at": "2027-01-01T10:06:48.598Z",
   "latest": {
-    "run_id": 49771770869,
+    "run_id": 53122620181,
     "run_attempt": 1,
-    "run_number": 29,
+    "run_number": 30,
     "event": "workflow_dispatch",
     "result": "success",
     "jobs": {
       "verify": "success",
       "deploy": "success"
     },
-    "finished_at": "2026-12-16T10:12:06.463Z",
-    "sha": "19fe3de4664ae1cc11ee6a253353fd5d1249101f",
-    "url": "https://github.com/sharjeelhashmat/ck-site/actions/runs/49771770869"
+    "finished_at": "2027-01-01T10:06:48.598Z",
+    "sha": "d68e12950a8356f4e69a6be3755e92e4626db870",
+    "url": "https://github.com/sharjeelhashmat/ck-site/actions/runs/53122620181"
   },
   "runs": [
+    {
+      "run_id": 53122620181,
+      "run_attempt": 1,
+      "run_number": 30,
+      "event": "workflow_dispatch",
+      "result": "success",
+      "jobs": {
+        "verify": "success",
+        "deploy": "success"
+      },
+      "finished_at": "2027-01-01T10:06:48.598Z",
+      "sha": "d68e12950a8356f4e69a6be3755e92e4626db870",
+      "url": "https://github.com/sharjeelhashmat/ck-site/actions/runs/53122620181"
+    },
     {
       "run_id": 49771770869,
       "run_attempt": 1,
