@@ -204,7 +204,7 @@ test('35: checkArticle accepts archived with no other validation; archived is ne
   const dir = join(root, 'src/data/insights');
   const records = readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8')));
   const published = records.filter((r) => r.status === 'published').map((r) => r.slug).sort();
-  assert.deepEqual(published, ['costs-investors-forget-before-yield', 'does-rising-transaction-value-mean-rising-prices', 'dubai-2026-so-far-official-numbers']);
+  assert.deepEqual(published, ['costs-investors-forget-before-yield', 'does-rising-transaction-value-mean-rising-prices', 'dubai-2026-so-far-official-numbers', 'escrow-accounts-dubai-what-the-law-covers']);
   for (const slug of ['dubai-q1-2026-who-is-buying', 'dubai-august-2026-market-view']) {
     assert.equal(records.find((r) => r.slug === slug).status, 'archived', slug);
     for (const out of [dist, pub()]) {

@@ -1,0 +1,78 @@
+{
+  "status": "published",
+  "author": "Sharjeel Hashmat",
+  "reviewer": "Sharjeel Hashmat",
+  "publishedOn": "2027-01-01",
+  "updatedOn": "2027-01-01",
+  "geography": "Dubai",
+  "slug": "escrow-accounts-dubai-what-the-law-covers",
+  "series": "Before You Buy",
+  "title": "Escrow accounts in Dubai: what the law actually covers",
+  "description": "Dubai's escrow law puts off-plan buyers' payments in a project account used only for construction. What it protects, and what it does not.",
+  "topic": "Off-plan buyer protection",
+  "confidence": "High",
+  "reviewBy": "2027-06-30",
+  "body": [
+    {
+      "h": "What this is"
+    },
+    {
+      "p": "Dubai Law No. 8 of 2007 Concerning Escrow Accounts for Real Estate Development is the rule that sits between an off-plan buyer's money and the developer. Payments made by off-plan buyers, and by anyone financing the project, are deposited into an escrow account opened in the project's name (Article 7). That account is dedicated exclusively to building that project (Article 9(1)), and the developer's own creditors cannot attach the money held in it.",
+      "src": [
+        1
+      ]
+    },
+    {
+      "h": "What it covers and how"
+    },
+    {
+      "p": "Before a developer can sell off-plan, it must be entered in the Register of Real Estate Developers and licensed (Article 4). To open the project's escrow account it must provide, among other documents, a trade licence, the title deed of the land, approved plans, a financial statement of the project's estimated cost and revenues certified by an accredited auditor, and a standard sale contract (Article 6). If the developer borrows against the project, the loan amount must also go into the same escrow account (Article 13).",
+      "src": [
+        1
+      ]
+    },
+    {
+      "p": "Once the completion certificate is issued, the escrow agent keeps back 5 per cent of the account's total value and releases it to the developer one year after the units are registered in the buyers' names (Article 14). If a project cannot be completed, the escrow agent must consult the Land Department and act to protect depositors, either by making sure the project is completed or by refunding buyers' payments (Article 15). Operating without a licence, fraudulent sales and misusing project funds are punishable by a jail term, a fine of at least AED 100,000, or both (Article 16).",
+      "src": [
+        1
+      ]
+    },
+    {
+      "h": "What it does not tell you"
+    },
+    {
+      "p": "The law protects where the money goes. It does not promise a handover date, a finish quality, or a price when the unit is complete. A project can still run late with its escrow account working exactly as the law intends. The 5 per cent retention is a cushion held for one year after registration, not a guarantee that every defect is found or fixed inside that window.",
+      "src": [
+        1
+      ]
+    },
+    {
+      "h": "What to check before acting"
+    },
+    {
+      "p": "Before signing an off-plan reservation, ask for the project's registration with the Land Department and the details of its own escrow account, and confirm that payments are made into that account, not to the developer or a sales agent directly. None of this replaces independent legal advice on a specific contract."
+    },
+    {
+      "h": "Confidence"
+    },
+    {
+      "p": "High on what the law says: this reading is taken from the official English text of Law No. 8 of 2007 published by the Supreme Legislation Committee, which states that the Arabic text prevails. Medium on current practice: the official page lists no amendments, and how escrow releases are administered today is set by Land Department procedures that this article does not cover.",
+      "src": [
+        1
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "name": "Dubai Law No. 8 of 2007 Concerning Escrow Accounts for Real Estate Development in the Emirate of Dubai, official English text, Dubai Legislation Portal (Supreme Legislation Committee)",
+      "tier": 1,
+      "url": "https://dlp.dubai.gov.ae/Legislation%20Reference/2007/Law%20No.%20(8)%20of%202007.html",
+      "verifiedOn": "2026-12-07",
+      "publishedOn": "2007-05-06"
+    }
+  ],
+  "draftNotes": [
+    "Body, title and description are the draft the owner approved on 2026-12-07 (Website Publishing Queue, Status Approved), word for word. The draft page was last edited 2026-12-07 08:03 UTC and has not changed since.",
+    "Articles 4, 6, 7, 9, 13, 14, 15 and 16 were compared again on 2027-01-01 with a stored copy of the official page; the summary matches and no amendment is noted. Review window: 180 days, as the approved draft states."
+  ]
+}
