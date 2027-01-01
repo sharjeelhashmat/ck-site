@@ -12,10 +12,20 @@ import { DLD_SINCE, safeUrl, type AreaMonth, type MonthTotal } from './dld.ts';
 export const BACKUP_BASE = 'https://datadubai.ae';
 /** One gzip JSON file per calendar month of registered sales, mortgages and gifts (from /transactions.json). */
 export const backupMonthUrl = (month: string) => `${BACKUP_BASE}/data/dld/m/t/${month}.json.gz`;
-/** The current month and the 3 before it: enough while the official data is at most 3 months old (else guard_failed). */
+/**
+ * The current month and the 3 before it, always four files. They all must be read; only the current month's file may not
+ * exist yet. Backup months older than these stay in D1 as the earlier backup runs wrote them (sql.ts), so the range never
+ * has to reach back to the last official month, however long Data.Dubai stays unavailable.
+ */
 export const BACKUP_MONTHS_BACK = 3;
 export const BACKUP_TIMEOUT_MS = 120_000;
 export const BACKUP_RETRY_WAITS_MS = [5_000, 20_000, 60_000] as const;
+/**
+ * Time limits for the whole credit check and the whole download, whatever the number of slow answers and retries: the
+ * apply job has 20 minutes for everything. Past the limit the backup fails (recorded; the next run tries again).
+ */
+export const CREDIT_BUDGET_MS = 3 * 60_000;
+export const BACKUP_BUDGET_MS = 8 * 60_000;
 export const BACKUP_MAX_BYTES = 30_000_000;
 /** A complete month below this many rows is not believable (official months since 2025 hold 13,000 to 25,000). */
 export const BACKUP_MIN_ROWS_FULL_MONTH = 5_000;
@@ -45,6 +55,8 @@ export interface BackupResult {
   areaMonths: AreaMonth[];
   monthTotals: MonthTotal[];
   months: Record<string, number>;
+  /** The current month, when its file does not exist yet (HTTP 404): the earlier months are still written. */
+  notPublished?: string;
 }
 
 export function addMonths(month: string, k: number): string {
@@ -142,14 +154,19 @@ export class BackupAggregator {
 
 const sleepReal = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/** HTTP 404: the month's file does not exist. */
+export class BackupNotFound extends Error {}
+
 /** One month file: retried on network errors, timeouts and 5xx; gunzipped when the body is still gzip. */
-export async function fetchMonth(ctx: BackupCtx, month: string): Promise<unknown> {
+export async function fetchMonth(ctx: BackupCtx, month: string, deadline = Infinity): Promise<unknown> {
   const url = backupMonthUrl(month);
   const sleep = ctx.sleep ?? sleepReal;
   for (let attempt = 0; ; attempt++) {
     let status = 0;
+    const left = deadline - ctx.now().getTime();
+    if (left <= 0) throw new Error(`backup ${month}: over the ${BACKUP_BUDGET_MS / 60_000} minute limit for the download`);
     try {
-      const res = await ctx.fetch(url, { headers: { accept: 'application/json, application/gzip' }, signal: AbortSignal.timeout(BACKUP_TIMEOUT_MS) });
+      const res = await ctx.fetch(url, { headers: { accept: 'application/json, application/gzip' }, signal: AbortSignal.timeout(Math.min(BACKUP_TIMEOUT_MS, left)) });
       status = res.status;
       if (res.ok) {
         const buf = Buffer.from(await res.arrayBuffer());
@@ -158,6 +175,7 @@ export async function fetchMonth(ctx: BackupCtx, month: string): Promise<unknown
         if (text.trimStart().startsWith('<')) throw new Error(`backup ${month}: ${safeUrl(url)} returned HTML`);
         return JSON.parse(text);
       }
+      if (status === 404) throw new BackupNotFound(`backup ${month}: ${safeUrl(url)} returned HTTP 404`);
       if (status !== 408 && status !== 429 && status < 500) throw new Error(`backup ${month}: ${safeUrl(url)} returned HTTP ${status}`);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -170,22 +188,41 @@ export async function fetchMonth(ctx: BackupCtx, month: string): Promise<unknown
   }
 }
 
-/** Reads and aggregates the backup months. Any month that cannot be read or does not validate fails the whole backup. */
+const tooThin = (month: string, rows: number) => `backup ${month}: only ${rows} rows for a complete month`;
+
+/**
+ * Reads and aggregates the backup months. Any of the current and BACKUP_MONTHS_BACK earlier months that cannot be read or
+ * does not validate fails the whole backup, with one exception: the source creates a month's file with that month's first
+ * registrations, so a 404 for the current month means "not published yet" and the earlier months are still used (1 Jan
+ * 2027, run 165: the missing January file discarded December). If that file stays missing, the data's date stops moving and
+ * the health monitor alerts (src/monitor.ts AS_OF_STALE_DAYS).
+ */
 export async function readBackup(ctx: BackupCtx, today: string): Promise<BackupResult> {
   const months = backupMonths(today);
+  const thisMonth = today.slice(0, 7);
   const agg = new BackupAggregator(today);
-  const base = { firstMonth: months[0]!, asOf: '', rowsTotal: 0, rowsBad: 0, areaMonths: [], monthTotals: [], months: {} };
+  const firstMonth = months[0]!;
+  const deadline = ctx.now().getTime() + BACKUP_BUDGET_MS;
+  let notPublished: string | undefined;
   try {
-    for (const m of months) agg.file(m, await fetchMonth(ctx, m));
-    const thisMonth = today.slice(0, 7);
     for (const m of months) {
-      if (m < thisMonth && (agg.months[m] ?? 0) < BACKUP_MIN_ROWS_FULL_MONTH) throw new Error(`backup ${m}: only ${agg.months[m] ?? 0} rows for a complete month`);
+      let raw: unknown;
+      try {
+        raw = await fetchMonth(ctx, m, deadline);
+      } catch (e) {
+        if (!(e instanceof BackupNotFound) || m !== thisMonth) throw e;
+        notPublished = m;
+        ctx.log(`${e.message}: not published yet, the earlier months are used`);
+        continue;
+      }
+      agg.file(m, raw);
+      if (m < thisMonth && agg.months[m]! < BACKUP_MIN_ROWS_FULL_MONTH) throw new Error(tooThin(m, agg.months[m]!));
     }
     if (agg.rowsBad > agg.rowsTotal * 0.01) throw new Error(`backup: ${agg.rowsBad} bad rows of ${agg.rowsTotal} (over 1%)`);
     if (!agg.asOf) throw new Error('backup: no dated rows');
-    return { ok: true, firstMonth: months[0]!, asOf: agg.asOf, rowsTotal: agg.rowsTotal, rowsBad: agg.rowsBad, areaMonths: agg.areaMonths(), monthTotals: agg.monthTotals(), months: agg.months };
+    return { ok: true, firstMonth, asOf: agg.asOf, rowsTotal: agg.rowsTotal, rowsBad: agg.rowsBad, areaMonths: agg.areaMonths(), monthTotals: agg.monthTotals(), months: agg.months, ...(notPublished ? { notPublished } : {}) };
   } catch (e) {
-    return { ...base, ok: false, error: e instanceof Error ? e.message : String(e), rowsTotal: agg.rowsTotal, rowsBad: agg.rowsBad };
+    return { ok: false, error: e instanceof Error ? e.message : String(e), firstMonth, asOf: '', rowsTotal: agg.rowsTotal, rowsBad: agg.rowsBad, areaMonths: [], monthTotals: [], months: {} };
   }
 }
 
@@ -195,8 +232,11 @@ export async function readBackup(ctx: BackupCtx, today: string): Promise<BackupR
  * figures would appear without the credit that the CC BY 4.0 licence requires. Fails closed on any error.
  */
 export async function creditLive(ctx: BackupCtx): Promise<{ worker: boolean; site: boolean }> {
+  const deadline = ctx.now().getTime() + CREDIT_BUDGET_MS;
   const get = async (url: string) => {
-    const res = await ctx.fetch(url, { headers: { accept: '*/*' }, signal: AbortSignal.timeout(30_000) });
+    const left = deadline - ctx.now().getTime();
+    if (left <= 0) throw new Error('credit check: over its time limit');
+    const res = await ctx.fetch(url, { headers: { accept: '*/*' }, signal: AbortSignal.timeout(Math.min(30_000, left)) });
     return res.ok ? res.text() : '';
   };
   let worker = false;

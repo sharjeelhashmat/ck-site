@@ -7,7 +7,9 @@
 // then three checks:
 //   site     GET the public site root: 200 (up to 3 attempts, 10 s each).
 //   market   the latest figures (what posts read) are fresh: the newest DLD write at most 3 days old (the sync writes
-//            twice a day) and the newest Abu Dhabi read at most 8 days old.
+//            twice a day), the newest transaction in it at most 7 days old (a source that answers but stopped moving,
+//            e.g. a month file that never appears; weekends and most holidays are shorter), and the newest Abu Dhabi
+//            read at most 8 days old.
 //   publish  from the 5th 09:00 Dubai the website shows the previous month; a month that is not complete yet is never
 //            published, so this fails (and alerts) until the data covers it and the next run publishes.
 // State (failing since, last alert) is kept in KV under one key. The owner gets ONE email when a check starts failing,
@@ -20,6 +22,7 @@ export const MONITOR_CRON = '7,37 * * * *';
 export const MONITOR_SITE_URL = 'https://www.sharjeelhashmat.com/';
 export const MONITOR_STATE_KEY = 'monitor:state:v1';
 export const STALE_DAYS = 3;
+export const AS_OF_STALE_DAYS = 7;
 export const ADREC_STALE_DAYS = 8;
 export const REMIND_MS = 24 * 3600_000;
 const ATTEMPTS = 3;
@@ -65,17 +68,21 @@ export async function checkSite(d: MonitorDeps): Promise<CheckResult> {
 export async function checkMarket(d: MonitorDeps): Promise<CheckResult> {
   let last: string | null;
   let adrec: string | null;
+  let asOf: string | null;
   try {
     const r = await d.db.prepare(`SELECT (SELECT MAX(finished_at) FROM market_sync_runs WHERE dld_written = 1) AS t,
-      (SELECT MAX(finished_at) FROM market_sync_runs WHERE adrec_ok = 1) AS a`).first<{ t: string | null; a: string | null }>();
+      (SELECT MAX(finished_at) FROM market_sync_runs WHERE adrec_ok = 1) AS a,
+      (SELECT as_of FROM market_sync_runs WHERE dld_written = 1 ORDER BY started_at DESC LIMIT 1) AS o`).first<{ t: string | null; a: string | null; o: string | null }>();
     last = r?.t ?? null;
     adrec = r?.a ?? null;
+    asOf = r?.o ?? null;
   } catch (e) {
     return { name: 'market', ok: false, detail: `D1 could not be read (${safeError(e)})` };
   }
   if (!last) return { name: 'market', ok: false, detail: 'no successful Dubai market data write recorded' };
   const days = (t: string) => (d.now().getTime() - Date.parse(t)) / 86_400_000;
   if (!(days(last) <= STALE_DAYS)) return { name: 'market', ok: false, detail: `the latest Dubai figures (what posts read) are stale: the newest write is ${last} (${days(last).toFixed(1)} days old, limit ${STALE_DAYS})` };
+  if (!asOf || !(days(`${asOf}T00:00:00Z`) <= AS_OF_STALE_DAYS + 1)) return { name: 'market', ok: false, detail: `the Dubai data has stopped moving: it is still written, but its newest transaction is ${asOf ?? 'unknown'} (limit ${AS_OF_STALE_DAYS} days). A long public holiday can cause this; otherwise the source is stuck` };
   if (!adrec || !(days(adrec) <= ADREC_STALE_DAYS)) return { name: 'market', ok: false, detail: `Abu Dhabi figures are stale: the newest ADREC read is ${adrec ?? 'missing'} (limit ${ADREC_STALE_DAYS} days)` };
   return { name: 'market', ok: true, detail: `latest Dubai figures fresh (${last}), Abu Dhabi read ${adrec}` };
 }

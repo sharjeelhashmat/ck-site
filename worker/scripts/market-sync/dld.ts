@@ -298,6 +298,7 @@ export interface AdrecYtd { transaction_value_aed: number; sales_value_aed: numb
 
 /** The ADREC homepage feed: [{transactionValueYtdAed, saleValueYtdAed, mortgageValueYtdAed, fdiValueYtdAed}]. */
 export function parseAdrec(body: unknown, year: number): AdrecYtd {
+  if (Array.isArray(body) && body.length === 0) throw new Error('adrec: the feed is empty (ADREC publishes no figures right now)');
   const row = Array.isArray(body) ? body[0] : null;
   if (!row || typeof row !== 'object') throw new Error('adrec: unexpected response shape');
   const r = row as Record<string, unknown>;

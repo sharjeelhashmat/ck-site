@@ -78,6 +78,9 @@ describe('lead-reply unsubscribe links', () => {
   });
 
   it('a legacy link (?e=&t=) still works before LEGACY_UNSUB_UNTIL and logs only "legacy link used"', async () => {
+    // Pinned before the cutoff: on the real clock this test failed from 1 Jan 2027 on.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(Date.parse(LEGACY_UNSUB_UNTIL) - 86_400_000));
     const e = await live();
     const lines: string[] = [];
     const spy = vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { lines.push(a.join(' ')); });
@@ -135,6 +138,9 @@ describe('newsletter unsubscribe links', () => {
   });
 
   it('a legacy token (base64 address) works before LEGACY_UNSUB_UNTIL, is refused after', async () => {
+    // Pinned before the cutoff: on the real clock this test failed from 1 Jan 2027 on.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(Date.parse(LEGACY_UNSUB_UNTIL) - 86_400_000));
     const e = await live();
     await newsLink(e);
     const legacy = `${W}/api/newsletter/unsubscribe?token=${await newsletterToken('reader@example.com', 'unsub-test-secret')}`;
@@ -142,7 +148,6 @@ describe('newsletter unsubscribe links', () => {
     expect((await oneClick(legacy, e)).status).toBe(200);
     spy.mockRestore();
     expect((await rows('SELECT unsubscribed_at FROM newsletter_subscribers'))[0]!.unsubscribed_at).not.toBeNull();
-    vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date(Date.parse(LEGACY_UNSUB_UNTIL) + 1000));
     expect((await oneClick(legacy, e)).status).toBe(400);
   });

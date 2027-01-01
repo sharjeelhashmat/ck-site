@@ -456,6 +456,77 @@ describe('SQL generation', () => {
     expect(d.prepare("SELECT as_of FROM market_stats WHERE source = 'adrec_ytd' ORDER BY fetched_at").all()).toEqual([{ as_of: '2026-10-16' }, { as_of: '2026-10-18' }]);
   });
 
+  describe('ADREC names no year and no date: a reading is stored only when it is surely the run\'s year', () => {
+    const last = { transaction_value_aed: 224.3e9, sales_value_aed: 156.3e9, mortgage_value_aed: 61e9, year: 2026 };
+    const PROJ1 = { new_projects_90d: 2, top_areas_90d: [{ area_en: 'Alpha', count: 2 }], active_projects: 5, pipeline_units: 10, as_of: '2026-12-01' };
+    let k = 0;
+    /** One run on `date` reading `a`; returns [adrec_ok, held note?, stored rows as year/total/as_of]. */
+    const read = (d: DatabaseSync, date: string, a: Partial<typeof last>) => {
+      const runId = `ad-${++k}`;
+      const at = `${date}T02:30:00.000Z`;
+      d.exec(sqlFor(aggregate(), { runId, startedAt: at, finishedAt: at, projects: PROJ1, adrec: { ...last, ...a, year: Number(date.slice(0, 4)) } }));
+      const r = d.prepare('SELECT ok, adrec_ok, error FROM market_sync_runs WHERE run_id = ?').get(runId) as { ok: number; adrec_ok: number; error: string | null };
+      const rows = (d.prepare("SELECT payload_json AS p, as_of FROM market_stats WHERE source = 'adrec_ytd' ORDER BY fetched_at").all() as { p: string; as_of: string }[]).map((x) => [JSON.parse(x.p).year, JSON.parse(x.p).transaction_value_aed / 1e9, x.as_of]);
+      return { ok: r.ok, adrecOk: r.adrec_ok, held: /cannot be this year/.test(r.error ?? ''), rows, launches: d.prepare("SELECT COUNT(*) AS c FROM market_cache WHERE key = 'launches'").get() as { c: number } };
+    };
+    const KEPT = [[2026, 224.3, '2026-12-31']];
+    const seeded = () => { const d = db(); expect(read(d, '2026-12-31', {}).rows).toEqual(KEPT); return d; };
+
+    it.each([
+      ['unchanged', {}],
+      ['revised up', { transaction_value_aed: 225e9 }],
+      ['revised down', { transaction_value_aed: 221e9 }],
+      ['revised down hard', { transaction_value_aed: 150e9 }],
+      ['flat total, sales and mortgages moved', { sales_value_aed: 150e9, mortgage_value_aed: 67e9 }],
+    ])('January, last year\'s total still shown, %s: held, noted, adrec_ok 0, the last good row and its date stay', (_n, a) => {
+      for (const date of ['2027-01-01', '2027-01-20', '2027-03-15']) {
+        const r = read(seeded(), date, a);
+        expect([r.ok, r.adrecOk, r.held, r.rows, r.launches.c], date).toEqual([1, 0, true, KEPT, 0]);
+      }
+    });
+
+    it('a lagging feed never gets a 31 December date it does not have: the last row keeps the day it was read', () => {
+      const d = db();
+      read(d, '2026-12-28', { transaction_value_aed: 220e9 });
+      expect(read(d, '2027-01-03', { transaction_value_aed: 222e9 }).rows).toEqual([[2026, 220, '2026-12-28']]);
+    });
+
+    it('the restarted total is the new year, then moves and is revised freely inside the year', () => {
+      const d = seeded();
+      expect(read(d, '2027-01-06', { transaction_value_aed: 2e9 })).toMatchObject({ adrecOk: 1, held: false });
+      expect(read(d, '2027-01-07', { transaction_value_aed: 3e9 }).adrecOk).toBe(1);
+      expect(read(d, '2027-01-08', { transaction_value_aed: 2.9e9 }).rows).toEqual([...KEPT, [2027, 2, '2027-01-06'], [2027, 3, '2027-01-07'], [2027, 2.9, '2027-01-08']]);
+      expect(read(d, '2027-01-09', { transaction_value_aed: 225e9 }).adrecOk).toBe(1); // same year: growth is never refused
+    });
+
+    it('a feed that restarts before midnight on 31 December is not stored as the old year', () => {
+      expect(read(seeded(), '2026-12-31', { transaction_value_aed: 0.2e9 })).toMatchObject({ adrecOk: 0, held: true, rows: KEPT });
+    });
+
+    it('the date is the Dubai day: the 02:07 run on 1 January is 1 January, a run over midnight stays in its year', () => {
+      const at = (finishedAt: string, year: number, total: number) => {
+        const d = seeded();
+        d.exec(sqlFor(aggregate(), { runId: 'night', startedAt: finishedAt, finishedAt, adrec: { ...last, year, transaction_value_aed: total } }));
+        return d.prepare("SELECT as_of, json_extract(payload_json, '$.year') AS y FROM market_stats WHERE source = 'adrec_ytd' ORDER BY fetched_at DESC LIMIT 1").get();
+      };
+      expect(at('2026-12-31T22:07:00.000Z', 2027, 1e9)).toEqual({ as_of: '2027-01-01', y: 2027 });
+      expect(at('2026-12-31T20:00:10.000Z', 2026, 224.4e9)).toEqual({ as_of: '2026-12-31', y: 2026 });
+    });
+
+    it('no stored row: nothing to compare with, so January to March are held and April on is trusted', () => {
+      for (const date of ['2027-01-02', '2027-03-31']) expect(read(db(), date, {})).toMatchObject({ adrecOk: 0, held: true, rows: [] });
+      expect(read(db(), '2027-04-01', {}).rows).toEqual([[2027, 224.3, '2027-04-01']]);
+    });
+
+    it('the next year end works the same (2027 to 2028)', () => {
+      const d = seeded();
+      read(d, '2027-01-06', { transaction_value_aed: 2e9 });
+      read(d, '2027-12-31', { transaction_value_aed: 260e9 });
+      expect(read(d, '2028-01-02', { transaction_value_aed: 259e9 }).held).toBe(true);
+      expect(read(d, '2028-01-05', { transaction_value_aed: 4e9 }).rows.at(-1)).toEqual([2028, 4, '2028-01-05']);
+    });
+  });
+
   it('stores no raw rows and no project or developer names', () => {
     expect(sqlFor(aggregate())).not.toMatch(/Synthetic Master|instance_date|actual_worth/);
   });
@@ -466,6 +537,7 @@ describe('ADREC parsing and logging', () => {
     expect(parseAdrec([{ transactionValueYtdAed: 1e11, saleValueYtdAed: '7e10', mortgageValueYtdAed: 3e10, fdiValueYtdAed: 1 }], 2026))
       .toEqual({ transaction_value_aed: 1e11, sales_value_aed: 7e10, mortgage_value_aed: 3e10, year: 2026 });
     expect(() => parseAdrec({}, 2026)).toThrow(/shape/);
+    expect(() => parseAdrec([], 2027)).toThrow(/feed is empty/); // the live answer on 1 Jan 2027
     expect(() => parseAdrec([{ transactionValueYtdAed: 0 }], 2026)).toThrow(/transactionValueYtdAed/);
   });
 

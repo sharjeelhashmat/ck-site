@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
-  backupMonths, backupMonthUrl, BackupAggregator, BACKUP_MIN_ROWS_FULL_MONTH, creditLive, fetchMonth, readBackup, SITE_AREAS_URL, WORKER_STATUS_V2_URL,
+  backupMonths, backupMonthUrl, BackupAggregator, BACKUP_BUDGET_MS, BACKUP_MIN_ROWS_FULL_MONTH, BACKUP_TIMEOUT_MS, CREDIT_BUDGET_MS, creditLive, fetchMonth, readBackup, SITE_AREAS_URL, WORKER_STATUS_V2_URL,
 } from '../scripts/market-sync/backup';
 import { buildSql, checkSql } from '../scripts/market-sync/sql';
 import { fetchPage, readDld, runApply, type Ctx } from '../scripts/market-sync/sync';
@@ -91,6 +91,67 @@ describe('backup download', () => {
     expect([good.ok, good.firstMonth, good.asOf]).toEqual([true, '2026-09', '2026-12-10']);
     expect(good.months).toEqual({ '2026-09': 5000, '2026-10': 5000, '2026-11': 5000, '2026-12': 1 });
   });
+
+  const files = (missing: string[], over: Record<string, () => Response> = {}) => async (url: string) => {
+    const m = url.slice(-15, -8);
+    return over[m]?.() ?? (missing.includes(m) ? new Response('', { status: 404 }) : gz(file(m, filler(BACKUP_MIN_ROWS_FULL_MONTH))));
+  };
+
+  it('a 404 for the current month only means "not published yet": the earlier months are still used', async () => {
+    const r = await readBackup({ ...quiet, fetch: files(['2027-01']) }, '2027-01-01');
+    expect([r.ok, r.asOf, r.notPublished, Object.keys(r.months).at(-1)]).toEqual([true, '2026-12-02', '2027-01', '2026-12']);
+    const past = await readBackup({ ...quiet, fetch: files(['2026-12']) }, '2027-01-01');
+    expect([past.ok, past.error]).toEqual([false, 'backup 2026-12: datadubai.ae/data/dld/m/t/2026-12.json.gz returned HTTP 404']);
+    for (const bad of [() => new Response('', { status: 503 }), () => new Response('<html>')]) {
+      expect((await readBackup({ ...quiet, fetch: files([], { '2027-01': bad }) }, '2027-01-01')).ok).toBe(false);
+    }
+  });
+
+  it('a missing current month is tolerated in any month and across any year end, a missing past month never', async () => {
+    for (const [today, prev] of [['2027-05-01', '2027-04'], ['2027-10-02', '2027-09'], ['2028-01-01', '2027-12'], ['2028-02-29', '2028-01'], ['2028-03-01', '2028-02']] as const) {
+      const r = await readBackup({ ...quiet, fetch: files([today.slice(0, 7)]) }, today);
+      expect([r.ok, r.notPublished, r.asOf], today).toEqual([true, today.slice(0, 7), `${prev}-02`]);
+      expect((await readBackup({ ...quiet, fetch: files([prev]) }, today)).ok, today).toBe(false);
+    }
+  });
+
+  it('time limit: answers that all hang, or fail on every try, stop inside the budgets, and the budgets fit the job', async () => {
+    const limit = (ms: number) => ms / 60_000;
+    for (const mode of ['hang', '503'] as const) {
+      let clock = Date.parse('2027-01-10T00:00:00Z');
+      const start = clock;
+      const slow = { log: () => {}, now: () => new Date(clock), sleep: async (ms: number) => { clock += ms; }, fetch: async () => {
+        clock += BACKUP_TIMEOUT_MS; // every answer takes the longest a single try may take
+        if (mode === 'hang') throw new DOMException('timed out', 'TimeoutError');
+        return new Response('', { status: 503 });
+      } };
+      const r = await readBackup(slow, '2027-01-10');
+      expect([r.ok, limit(clock - start) <= limit(BACKUP_BUDGET_MS + BACKUP_TIMEOUT_MS)], mode).toEqual([false, true]);
+    }
+    // Every month slow but fine: 4 x 110 s is within the limit.
+    let t = Date.parse('2027-01-10T00:00:00Z');
+    expect((await readBackup({ log: () => {}, now: () => new Date(t), sleep: async () => {}, fetch: async (u: string) => { t += 110_000; return files([])(u); } }, '2027-01-10')).ok).toBe(true);
+    // The credit check walks up to 40 scripts: it stops at its own limit and answers "not live".
+    let c = 0;
+    const chunk = '<script type="module" src="/_astro/a.js"></script>';
+    expect(await creditLive({ log: () => {}, now: () => new Date(c), fetch: async (u: string) => { c += 30_000; return new Response(u === SITE_AREAS_URL ? chunk : `import"./${c}.js"`); } })).toEqual({ worker: false, site: false });
+    expect(c).toBeLessThanOrEqual(CREDIT_BUDGET_MS + 30_000);
+    // apply's timeout-minutes, read from the workflow, holds both limits (one overrunning try each) and 5 minutes for the rest.
+    const yml = readFileSync(join(import.meta.dirname, '../../.github/workflows/market-data-sync.yml'), 'utf8');
+    for (const job of ['apply', 'apply-pc']) {
+      const minutes = Number(new RegExp(`\\n  ${job}:\\n[\\s\\S]*?timeout-minutes: (\\d+)`).exec(yml)![1]);
+      expect(limit(CREDIT_BUDGET_MS + 30_000 + BACKUP_BUDGET_MS + BACKUP_TIMEOUT_MS) + 5, job).toBeLessThanOrEqual(minutes);
+    }
+  });
+
+  it('four files several times the real size (80,000 rows each) are read in seconds', async () => {
+    const big = Array.from({ length: 80_000 }, (_, i) => row((i % 28) + 1, 'S', i % 2, 0, i % 2, 1_000_000 + i));
+    const body = new Map(backupMonths('2027-01-31').map((m) => [backupMonthUrl(m), gzipSync(Buffer.from(JSON.stringify(file(m, big))))]));
+    const t0 = performance.now();
+    const r = await readBackup({ ...quiet, fetch: async (u: string) => new Response(new Uint8Array(body.get(u)!)) }, '2027-01-31');
+    expect([r.ok, r.rowsTotal]).toEqual([true, 320_000]);
+    expect(performance.now() - t0).toBeLessThan(20_000);
+  }, 60_000);
 
   it('the credit gate: the Worker must name dld_source and the site (or a chunk its scripts import) must carry the credit', async () => {
     const pages: Record<string, string> = {
@@ -212,6 +273,65 @@ describe('apply with the backup', () => {
     d.exec(r.sql);
     expect(d.prepare('SELECT ok, dld_status, adrec_ok FROM market_sync_runs WHERE run_id = ?').get(r.runId)).toEqual({ ok: 1, dld_status: 'written_backup', adrec_ok: 0 });
     d.exec(checkSql(r.runId, 'now'));
+  });
+
+  const on = (now: string, adrec: unknown, missing: string[]): Ctx => ({ ...ctx(true), now: () => new Date(now), fetch: async (u: string | Request | URL) => {
+    const url = String(u);
+    if (url.startsWith('https://datadubai.ae/')) return missing.includes(url.slice(-15, -8)) ? new Response('', { status: 404 }) : gz(file(url.slice(-15, -8), filler(BACKUP_MIN_ROWS_FULL_MONTH)));
+    return url.includes('adrec') ? new Response(JSON.stringify(adrec)) : site(true)(url);
+  } });
+
+  it('1 Jan 2027 (run 165): no January file and an unreadable ADREC answer: December is written and the check passes', async () => {
+    const d = db();
+    d.exec(official('off-1', '2026-11-26', months('2025-01', '2026-11')));
+    const r = await runApply(on('2027-01-01T02:39:00Z', [], ['2027-01']), readDld('market-dld.json', 'skipped', '', '2027-01-01'));
+    expect(r.summary.errors).toBe('none');
+    expect(r.summary.notes).toMatch(/2027-01: not published yet\).*adrec: the feed is empty/);
+    d.exec(r.sql);
+    expect(d.prepare('SELECT ok, dld_status, as_of FROM market_sync_runs WHERE run_id = ?').get(r.runId)).toEqual({ ok: 1, dld_status: 'written_backup', as_of: '2026-12-02' });
+    d.exec(checkSql(r.runId, 'now'));
+  });
+
+  /** One scheduled run on `now`; the current month's file is there unless `missing` names it. */
+  const runOn = async (d: DatabaseSync, now: string, missing: string[] = []) => {
+    const r = await runApply(on(now, [], missing), readDld('market-dld.json', 'skipped', '', now.slice(0, 10)));
+    d.exec(r.sql);
+    return { ...(d.prepare('SELECT ok, dld_status, as_of, error FROM market_sync_runs WHERE run_id = ?').get(r.runId) as { ok: number; dld_status: string; as_of: string; error: string }), summary: r.summary };
+  };
+  const stored = (d: DatabaseSync) => (d.prepare("SELECT month FROM dld_month_totals WHERE trans_group = 'Sales' ORDER BY month").all() as { month: string }[]).map((x) => x.month);
+
+  it('recurrence: official data stuck in November 2026, monthly runs to March 2029 all write, December 2027 included', async () => {
+    const d = db();
+    d.exec(official('off-1', '2026-11-26', months('2025-01', '2026-11')));
+    d.exec("UPDATE dld_month_totals SET value = 77 WHERE month = '2026-10'"); // an official month: never touched
+    for (const m of months('2026-12', '2029-03')) {
+      // The 1st: no file for the new month yet. The 10th: the file is there.
+      for (const [day, missing] of [['01', [m]], ['10', []]] as const) {
+        const r = await runOn(d, `${m}-${day}T02:39:00Z`, [...missing]);
+        expect([r.ok, r.dld_status], `${m}-${day}`).toEqual([1, 'written_backup']);
+      }
+    }
+    expect(stored(d)).toEqual(months('2025-01', '2029-03')); // no month lost, none duplicated
+    expect(d.prepare("SELECT value FROM dld_month_totals WHERE month = '2026-10' AND trans_group = 'Sales'").get()).toEqual({ value: 77 });
+  });
+
+  it('the guard still refuses a real gap: the backup itself away for months, or a month missing from the store', async () => {
+    const d = db();
+    d.exec(official('off-1', '2026-11-26', months('2025-01', '2026-11')));
+    expect((await runOn(d, '2027-01-10T02:39:00Z')).ok).toBe(1); // covers Oct to Jan
+    const before = stored(d);
+    expect(await runOn(d, '2027-06-10T02:39:00Z')).toMatchObject({ ok: 0, dld_status: 'guard_failed', error: expect.stringMatching(/gap before 2027-03/) });
+    expect(stored(d)).toEqual(before); // nothing deleted
+    expect((await runOn(d, '2027-04-10T02:39:00Z')).ok).toBe(1); // back in time: Jan to Apr joins up
+    d.exec("DELETE FROM dld_month_totals WHERE month = '2026-12'");
+    expect((await runOn(d, '2027-05-10T02:39:00Z')).dld_status).toBe('guard_failed');
+  });
+
+  it('a source that answers but stops moving is reported after 7 days (the run still writes)', async () => {
+    const d = db();
+    d.exec(official('off-1', '2026-11-26', months('2025-01', '2026-11')));
+    expect((await runOn(d, '2027-01-09T02:39:00Z', ['2027-01'])).error).toMatch(/STALE DATA: the newest Dubai transaction is 2026-12-02, 38 days old \(limit 7\)/);
+    expect((await runOn(d, '2027-01-09T02:39:00Z')).error).not.toMatch(/STALE/); // as_of 2 Jan: 7 days
   });
 
   it('the credit is not live yet: nothing from the backup is fetched or written, the official failure stands', async () => {

@@ -70,12 +70,28 @@ test('22: public build is unchanged: robots advertises the sitemap, no X-Robots-
   for (const p of ['/areas', '/areas/downtown-dubai', '/areas/hudayriyat-island', '/areas/zayed-city', '/buy', '/invest', '/investment-approach', '/contact']) {
     assert.match(s, new RegExp(p + '<'), p);
   }
-  // Three published articles (November 2026): Insights and every published article enter the sitemap (decision 5);
-  // archived ones never do.
-  for (const p of ['/insights', '/insights/costs-investors-forget-before-yield', '/insights/does-rising-transaction-value-mean-rising-prices', '/insights/dubai-2026-so-far-official-numbers']) {
-    assert.match(s, new RegExp(p + '<'), p);
-  }
   assert.doesNotMatch(s, /dubai-q1-2026-who-is-buying|dubai-august-2026-market-view/);
+});
+
+// Decision 5: Insights and every published article are in the sitemap (and indexable) together, while at least 3 published
+// articles are on or before their review date. The expectation is worked out here from the article files' own dates, not
+// from the code under test, and the build is made on both sides of the day the third article runs out.
+test('22: Insights in the public sitemap follows the articles\' own review dates, on both sides of the boundary and today', () => {
+  const dir = join(root, 'src/data/insights');
+  const published = readdirSync(dir).map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8'))).filter((a) => a.status === 'published');
+  assert.ok(published.length >= 3, 'at least 3 published articles');
+  const lastDay = published.map((a) => a.reviewBy).sort().reverse()[2]; // the last day 3 articles are still in date
+  const dayAfter = new Date(Date.parse(`${lastDay}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  const today = process.env.INTEL_TODAY || new Date().toISOString().slice(0, 10);
+  const paths = ['/insights', ...published.map((a) => `/insights/${a.slug}`)];
+  for (const [day, listed, out] of [[lastDay, true], [dayAfter, false], [today, today <= lastDay, pub()]]) {
+    const o = out ?? build({ ...PUBLIC, INTEL_TODAY: day });
+    const s = readFileSync(join(o, 'sitemap-0.xml'), 'utf8');
+    for (const p of paths) assert.equal(s.includes(`${p}</loc>`), listed, `${p} on ${day}`);
+    const h = readFileSync(join(o, 'insights.html'), 'utf8');
+    assert.equal(/<meta name="robots" content="index,follow/.test(h), listed, `robots on ${day}`);
+    assert.match(s, /\/areas</, 'the rest of the sitemap does not depend on it');
+  }
 });
 
 // ---------- 18. CSP connect-src from the data-worker origins in the built HTML ----------

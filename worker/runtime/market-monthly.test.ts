@@ -42,8 +42,8 @@ const official = () => buildSql({
 });
 
 /** A backup run (Data Dubai) writing Nov and Dec to asOf; `nov` and `dec` are Business Bay's values for those months. */
-const backup = (startedAt: string, asOf: string, nov: number, dec: number, adrecSales: number) => buildSql({
-  runId: uuid(), startedAt, finishedAt: startedAt, rowsTotal: 60_000, rowsBad: 0, projects: null, adrec: adrec(adrecSales), errors: [],
+const backup = (startedAt: string, asOf: string, nov: number, dec: number, adrecSales: number, jan = 0) => buildSql({
+  runId: uuid(), startedAt, finishedAt: startedAt, rowsTotal: 60_000, rowsBad: 0, projects: null, adrec: { ...adrec(adrecSales), year: Number(startedAt.slice(0, 4)) }, errors: [],
   notes: ['official DLD not delivered; backup written'], uuid,
   dld: {
     rowsTotal: 60_000, rowsBad: 0, asOf, backup: { firstMonth: '2026-11' },
@@ -52,7 +52,7 @@ const backup = (startedAt: string, asOf: string, nov: number, dec: number, adrec
       { area_en: 'Business Bay', month: '2026-12', res_sales_value: dec, res_sales_count: 90, res_offplan_count: 9 },
       { area_en: 'Marsa Dubai', month: '2026-12', res_sales_value: 0.3e9, res_sales_count: 30, res_offplan_count: 1 },
     ],
-    monthTotals: [{ month: '2026-11', trans_group: 'Sales', value: 6e9, count: 1000 }, { month: '2026-12', trans_group: 'Sales', value: dec * 3, count: 500 }],
+    monthTotals: [{ month: '2026-11', trans_group: 'Sales', value: 6e9, count: 1000 }, { month: '2026-12', trans_group: 'Sales', value: dec * 3, count: 500 }, ...(jan ? [{ month: '2027-01', trans_group: 'Sales', value: jan, count: 9 }] : [])],
   },
 });
 
@@ -130,10 +130,23 @@ describe('monthly website, latest figures for posts (dry run, 15 Dec 2026 to 5 J
     expect(await publishMonthly(cf.DB, dubai('2027-01-05T10:37:00'))).toEqual({ status: 'published', month: '2026-12' });
     const site = await json('/market/areas?period=ytd');
     expect([site.period, site.dubai.as_of, site.dubai.ytd.as_of]).toEqual(['2026-YTD12', '2026-12-31', '2026-12-31']);
-    expect((await json('/market/launches')).abu_dhabi.sales_value_bn).toBe(161);
+    // Read in January, 2026's total cannot be told from a stale one: the last December reading stays (sql.ts adrecAccepted).
+    expect((await json('/market/launches')).abu_dhabi).toMatchObject({ sales_value_bn: 158, year: 2026, as_of: '2026-12-20' });
     expect((await json('/market/area/Business%20Bay?period=ytd')).area.value_bn).toBe(15.2); // 10 + 2.1 + 3.1
     expect((await get('/market/area/Nowhere?period=ytd')).status).toBe(404);
     expect(await publishMonthly(cf.DB, dubai('2027-01-05T11:07:00'))).toEqual({ status: 'current', month: '2026-12' });
+  });
+
+  it('January data arrives: posts keep the whole of 2026 under 2026-YTD12; a late publish never shows 2027 for Abu Dhabi', async () => {
+    await apply(backup('2027-01-06T06:30:00.000Z', '2027-01-05', 2.1e9, 3.1e9, 2e9, 0.7e9));
+    const latest = await json('/market/areas?period=ytd&view=latest');
+    expect([latest.period, latest.dubai.as_of, latest.dubai.ytd]).toEqual(['2026-YTD12', '2027-01-05', { sales_bn: 65.3, total_bn: 85.3, mortgages_bn: 20, as_of: '2026-12-31' }]);
+    const ad = async (view: string) => { const a = (await json(`/market/launches${view}`)).abu_dhabi; return [a.year, a.sales_value_bn]; };
+    expect(await ad('?view=latest')).toEqual([2027, 2]);
+    await cf.DB.exec("DELETE FROM market_cache WHERE key LIKE 'site:%'"); // December not published yet
+    expect(await publishMonthly(cf.DB, dubai('2027-01-06T11:07:00'))).toEqual({ status: 'published', month: '2026-12' });
+    expect(await ad('')).toEqual([2026, 158]);
+    expect((await json('/market/areas?period=ytd')).dubai.ytd.sales_bn).toBe(65.3);
   });
 
   it('other periods and the v1 status are unchanged by the split', async () => {
