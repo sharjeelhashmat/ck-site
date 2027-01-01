@@ -191,7 +191,7 @@ test('21: insight pages are og:type article with an Article node; other pages ar
   const g = ldOf(a)['@graph'];
   const art = g.find((n) => n['@type'] === 'Article');
   assert.deepEqual(art, {
-    '@type': 'Article', headline: 'The costs investors forget before they calculate yield', datePublished: '2026-09-21', dateModified: '2026-09-21',
+    '@type': 'Article', headline: 'The costs investors forget before they calculate yield', datePublished: '2026-09-21', dateModified: '2027-01-01',
     author: { '@id': 'https://www.sharjeelhashmat.com/#person' }, mainEntityOfPage: 'https://www.sharjeelhashmat.com/insights/costs-investors-forget-before-yield',
   });
   assert.match(read('about.html'), /<meta property="og:type" content="website">/);
@@ -204,7 +204,7 @@ test('35: checkArticle accepts archived with no other validation; archived is ne
   const dir = join(root, 'src/data/insights');
   const records = readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8')));
   const published = records.filter((r) => r.status === 'published').map((r) => r.slug).sort();
-  assert.deepEqual(published, ['costs-investors-forget-before-yield', 'does-rising-transaction-value-mean-rising-prices', 'dubai-2026-so-far-official-numbers']);
+  assert.deepEqual(published, ['costs-investors-forget-before-yield', 'does-rising-transaction-value-mean-rising-prices', 'dubai-2026-so-far-official-numbers', 'escrow-accounts-dubai-what-the-law-covers']);
   for (const slug of ['dubai-q1-2026-who-is-buying', 'dubai-august-2026-market-view']) {
     assert.equal(records.find((r) => r.slug === slug).status, 'archived', slug);
     for (const out of [dist, pub()]) {
