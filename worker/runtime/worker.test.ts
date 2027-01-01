@@ -4,7 +4,7 @@ import worker, { type Env } from '../src/index';
 import { sha256Hex } from '../src/hash';
 import { templateHash, type Template } from '../src/templates';
 import templatesJson from '../templates/lead-replies.v1.json';
-import { BREVO, hostOf, OPEN_LIMITS, RESEND, SITEVERIFY } from './helpers';
+import { hostOf, OPEN_LIMITS, RESEND, SITEVERIFY } from './helpers';
 
 const TEMPLATES = (templatesJson as { templates: Template[] }).templates;
 
@@ -15,7 +15,7 @@ const baseEnv = (over: Record<string, string> = {}): Env =>
     ...(env as unknown as Env),
     ...OPEN_LIMITS, // the real limiters are tested in runtime/rate-limit.test.ts
     TURNSTILE_SECRET: 'test-secret',
-    BREVO_API_KEY: 'brevo-test',
+    RESEND_API_KEY: 're_test',
     UNSUB_SECRET: 'unsub-test-secret',
     SITE_URL: ORIGIN,
     WORKER_URL: 'https://ck-lead-worker.example.workers.dev',
@@ -27,7 +27,6 @@ const baseEnv = (over: Record<string, string> = {}): Env =>
     MAILBOX_CONFIRMED: 'yes',
     ALERT_EMAIL: 'owner@example.com',
     SLA_HOURS: '24',
-    EMAIL_PROVIDER: 'brevo', // explicit, so tests do not depend on the production value in wrangler.toml
     STAGING_ORIGIN: '', // off unless a test turns it on, so production-origin tests do not depend on wrangler.toml
     ...over,
   }) as Env;
@@ -85,16 +84,11 @@ beforeEach(async () => {
       calls.push({ url, body: { ...JSON.parse(init?.body as string), _auth: (init?.headers as Record<string, string>).authorization } });
       return Response.json({ id: `re-${calls.length}` }, { status: 200 });
     }
-    if (url === BREVO) {
-      calls.push({ url, body: JSON.parse(init?.body as string) });
-      return Response.json({ messageId: `m-${calls.length}` }, { status: 201 });
-    }
     return new Response('unexpected outbound call: ' + url, { status: 500 });
   });
 });
 afterEach(() => vi.unstubAllGlobals());
 
-const brevo = () => calls.filter((c) => hostOf(c.url) === 'api.brevo.com');
 const resend = () => calls.filter((c) => hostOf(c.url) === 'api.resend.com');
 
 describe('worker on workerd', () => {
@@ -158,7 +152,7 @@ describe('worker on workerd', () => {
       expect(row).toMatchObject({ status: 'TEST', quarantined: 1, lane: 'NONE', alert_level: 'none' });
       expect(JSON.parse(row!.reasons as string)).toContain('staging_origin');
       expect(await rows('SELECT * FROM messages')).toHaveLength(0);
-      expect(brevo()).toHaveLength(0);
+      expect(resend()).toHaveLength(0);
       expect(resend()).toHaveLength(0);
       // Turnstile still runs, exactly as for production
       expect(calls.filter((c) => c.url.includes('turnstile'))).toHaveLength(1);
@@ -257,17 +251,17 @@ describe('worker on workerd', () => {
     expect(msgs).toHaveLength(1);
     expect(msgs[0]).toMatchObject({ lead_id: body.id, template_id: 'ACK-PRIORITY', outcome: 'sent' });
 
-    const sent = brevo();
+    const sent = resend();
     expect(sent).toHaveLength(2);
-    const ack = sent[0]!.body as { sender: { email: string }; replyTo: { email: string }; to: { email: string }[]; textContent: string };
-    expect(ack.to[0]!.email).toBe('amira@example.com');
-    expect(ack.sender.email).toBe('hello@mail.sharjeelhashmat.com');
-    expect(ack.replyTo.email).toBe('hello@sharjeelhashmat.com');
-    expect(ack.textContent).toContain('Example Brokerage · ORN 67890 · BRN 12345');
-    expect(ack.textContent).toContain('within 24 hours');
-    const alert = sent[1]!.body as { subject: string; to: { email: string }[]; sender: { email: string } };
-    expect(alert.to[0]!.email).toBe('owner@example.com');
-    expect(alert.sender.email).toBe('alerts@mail.sharjeelhashmat.com');
+    const ack = sent[0]!.body as { from: string; reply_to: string; to: string[]; text: string };
+    expect(ack.to[0]!).toBe('amira@example.com');
+    expect(ack.from).toBe('Sharjeel Hashmat <hello@mail.sharjeelhashmat.com>');
+    expect(ack.reply_to).toBe('hello@sharjeelhashmat.com');
+    expect(ack.text).toContain('Example Brokerage · ORN 67890 · BRN 12345');
+    expect(ack.text).toContain('within 24 hours');
+    const alert = sent[1]!.body as { subject: string; to: string[]; from: string };
+    expect(alert.to[0]!).toBe('owner@example.com');
+    expect(alert.from).toBe('Lead desk <alerts@mail.sharjeelhashmat.com>');
     expect(alert.subject).toMatch(/^\[ACTION\] PRIORITY/);
   });
 
@@ -278,8 +272,8 @@ describe('worker on workerd', () => {
     expect(res.status).toBe(202);
     expect(await rows('SELECT id FROM leads')).toHaveLength(1);
     expect(await rows('SELECT id FROM messages')).toHaveLength(0);
-    expect(brevo()).toHaveLength(1);
-    expect((brevo()[0]!.body as { to: { email: string }[] }).to[0]!.email).toBe('owner@example.com');
+    expect(resend()).toHaveLength(1);
+    expect((resend()[0]!.body as { to: string[] }).to[0]!).toBe('owner@example.com');
   });
 
   it('BRN pending: nothing is sent even with outbound on and every template approved', async () => {
@@ -320,7 +314,7 @@ describe('worker on workerd', () => {
     const res = await post(lead({ company_website: 'spam.example' }), e);
     expect(res.status).toBe(202);
     expect(await rows('SELECT status, quarantined, lane FROM leads')).toEqual([{ status: 'SPAM', quarantined: 1, lane: 'NONE' }]);
-    expect(brevo()).toHaveLength(0);
+    expect(resend()).toHaveLength(0);
   });
 
   it('escalation: neutral template and instant alert', async () => {
@@ -328,7 +322,7 @@ describe('worker on workerd', () => {
     await approveAllInKv(e);
     await post(lead({ message: 'Is the return guaranteed? I want a discount.' }), e);
     expect((await rows('SELECT lane FROM leads'))[0]!.lane).toBe('ESCALATED');
-    expect((brevo()[0]!.body as { textContent: string }).textContent).toContain('needs me personally');
+    expect((resend()[0]!.body as { text: string }).text).toContain('needs me personally');
   });
 
   it('unsubscribe flow: opt-in nurture reply carries a working link; suppression blocks later sends', async () => {
@@ -336,8 +330,8 @@ describe('worker on workerd', () => {
     await approveAllInKv(e);
     const mid = { intent: 'buy', budget_band: '1m_2m', timeline: '3m', funding: 'mortgage', utm_source: '', phone: '', consent_nurture: true };
     await post(lead(mid), e);
-    const ack = brevo()[0]!.body as { textContent: string; headers?: Record<string, string> };
-    const link = ack.textContent.match(/https:\/\/[^\s]+\/unsubscribe\?[^\s]+/)![0];
+    const ack = resend()[0]!.body as { text: string; headers?: Record<string, string> };
+    const link = ack.text.match(/https:\/\/[^\s]+\/unsubscribe\?[^\s]+/)![0];
     expect(ack.headers?.['List-Unsubscribe']).toContain('/unsubscribe');
     expect(ack.headers?.['List-Unsubscribe-Post']).toBe('List-Unsubscribe=One-Click');
     const oneClick = (url: string) => worker.fetch(new Request(url, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'List-Unsubscribe=One-Click' }), e);
@@ -369,7 +363,7 @@ describe('worker on workerd', () => {
     calls = [];
     await post(lead(mid), e);
     expect((await rows("SELECT detail FROM events WHERE type = 'outbound' ORDER BY created_at DESC"))[0]!.detail).toBe('skipped:suppressed');
-    expect(brevo().every((c) => (c.body as { to: { email: string }[] }).to[0]!.email === 'owner@example.com')).toBe(true);
+    expect(resend().every((c) => (c.body as { to: string[] }).to[0]! === 'owner@example.com')).toBe(true);
   });
 
   it('a template edited after approval is not sent (hash mismatch inside workerd)', async () => {
@@ -397,12 +391,11 @@ describe('worker on workerd', () => {
     expect((await rows("SELECT type FROM events WHERE type = 'alert_failed'"))).toHaveLength(1);
   });
 
-  it('resend provider: acknowledgment and owner alert go through Resend, nothing through Brevo', async () => {
-    const e = baseEnv({ ...LIVE, EMAIL_PROVIDER: 'resend', RESEND_API_KEY: 're_test', BREVO_API_KEY: '' });
+  it('acknowledgment and owner alert carry the Resend key, From, To and Reply-To', async () => {
+    const e = baseEnv(LIVE);
     await approveAllInKv(e);
     const res = await post(lead(), e);
     expect(res.status).toBe(202);
-    expect(brevo()).toHaveLength(0);
     const sent = resend();
     expect(sent).toHaveLength(2);
     const ack = sent[0]!.body as { from: string; to: string[]; reply_to: string; text: string; _auth: string };
@@ -418,13 +411,12 @@ describe('worker on workerd', () => {
     expect((await rows('SELECT template_id, outcome FROM messages'))[0]).toMatchObject({ template_id: 'ACK-PRIORITY', outcome: 'sent' });
   });
 
-  it('resend selected but no Resend key: nothing is sent and the lead is still stored', async () => {
-    const e = baseEnv({ ...LIVE, EMAIL_PROVIDER: 'resend', RESEND_API_KEY: '' });
+  it('no Resend key: nothing is sent and the lead is still stored', async () => {
+    const e = baseEnv({ ...LIVE, RESEND_API_KEY: '' });
     await approveAllInKv(e);
     const res = await post(lead(), e);
     expect(res.status).toBe(202);
     expect(resend()).toHaveLength(0);
-    expect(brevo()).toHaveLength(0);
     expect(await rows('SELECT id FROM leads')).toHaveLength(1);
     expect((await rows("SELECT detail FROM events WHERE type = 'outbound'"))[0]!.detail).toBe('skipped:blocked');
   });
@@ -469,7 +461,7 @@ describe('newsletter on workerd', () => {
     expect(await res.json()).toEqual({ ok: true });
     const r = await rows('SELECT email, source, unsubscribed_at FROM newsletter_subscribers');
     expect(r).toEqual([{ email: 'reader@example.com', source: 'footer', unsubscribed_at: null }]);
-    expect(brevo()).toHaveLength(0);
+    expect(resend()).toHaveLength(0);
   });
 
   it('live and approved: one welcome from the news sender; a repeat signup stores nothing new and sends nothing', async () => {
@@ -478,9 +470,9 @@ describe('newsletter on workerd', () => {
     expect((await sub(signup(), e)).status).toBe(200);
     expect((await sub(signup({ email: 'READER@example.com' }), e)).status).toBe(200);
     expect(await rows('SELECT id FROM newsletter_subscribers')).toHaveLength(1);
-    expect(brevo()).toHaveLength(1);
-    const mail = brevo()[0]!.body as { sender: { email: string }; subject: string; textContent: string; headers: Record<string, string> };
-    expect(mail.sender.email).toBe('brief@news.sharjeelhashmat.com');
+    expect(resend()).toHaveLength(1);
+    const mail = resend()[0]!.body as { from: string; subject: string; text: string; headers: Record<string, string> };
+    expect(mail.from).toBe('The Compass Key Monthly <brief@news.sharjeelhashmat.com>');
     expect(mail.subject).toBe('Subscribed · The Compass Key Monthly');
     expect(mail.headers['List-Unsubscribe']).toMatch(/\/api\/newsletter\/unsubscribe\?token=/);
     expect(mail.headers['List-Unsubscribe-Post']).toBe('List-Unsubscribe=One-Click');
@@ -491,7 +483,7 @@ describe('newsletter on workerd', () => {
     const e = baseEnv({ ...LIVE, ...NEWS });
     await approveAllInKv(e);
     await sub(signup(), e);
-    const link = (brevo()[0]!.body as { headers: Record<string, string> }).headers['List-Unsubscribe']!.slice(1, -1);
+    const link = (resend()[0]!.body as { headers: Record<string, string> }).headers['List-Unsubscribe']!.slice(1, -1);
 
     expect((await worker.fetch(new Request('https://api.test/api/newsletter/unsubscribe?token=forged.00'), e)).status).toBe(400);
     expect((await unsubscribe('https://api.test/api/newsletter/unsubscribe?token=forged.00', e)).status).toBe(400);
@@ -513,7 +505,7 @@ describe('newsletter on workerd', () => {
     expect(again.status).toBe(200);
     expect(await again.json()).toEqual({ ok: true }); // the same neutral answer an active subscriber gets
     expect(await rows('SELECT source, subscribed_at, unsubscribed_at FROM newsletter_subscribers')).toEqual(before);
-    expect(brevo()).toHaveLength(1);
+    expect(resend()).toHaveLength(1);
   });
 
   it('an address the retention job anonymised (email replaced by its hash) still counts as unsubscribed (H8, B4)', async () => {
@@ -524,7 +516,7 @@ describe('newsletter on workerd', () => {
     const res = await sub(signup({ email: 'Reader@Example.com' }), e);
     expect(await res.json()).toEqual({ ok: true });
     expect(await rows('SELECT id FROM newsletter_subscribers')).toEqual([{ id: 's1' }]);
-    expect(brevo()).toHaveLength(0);
+    expect(resend()).toHaveLength(0);
   });
 
   describe('unsubscribe feedback', () => {
@@ -536,7 +528,7 @@ describe('newsletter on workerd', () => {
       const e = baseEnv({ ...LIVE, ...NEWS });
       await approveAllInKv(e);
       await sub(signup(), e);
-      const link = (brevo()[0]!.body as { headers: Record<string, string> }).headers['List-Unsubscribe']!.slice(1, -1);
+      const link = (resend()[0]!.body as { headers: Record<string, string> }).headers['List-Unsubscribe']!.slice(1, -1);
       return { e, link, token: new URL(link).searchParams.get('token')! };
     };
     const fb = () => rows('SELECT unsubscribe_reason AS reason, unsubscribe_reason_detail AS detail, unsubscribe_feedback_at IS NOT NULL AS at FROM newsletter_subscribers');
@@ -714,12 +706,12 @@ describe('never lose an enquiry, in workerd (B2)', () => {
     expect(res.headers.get('access-control-allow-origin')).toBe(ORIGIN);
     expect(await res.json()).toEqual({ ok: false, error: 'temporarily_unavailable' });
     expect(await rows('SELECT id FROM leads')).toHaveLength(0);
-    const mails = brevo();
+    const mails = resend();
     expect(mails).toHaveLength(1); // the owner alert only; no acknowledgment to the lead
-    const alert = mails[0]!.body as { to: { email: string }[]; subject: string; textContent: string };
-    expect(alert.to[0]!.email).toBe('owner@example.com');
+    const alert = mails[0]!.body as { to: string[]; subject: string; text: string };
+    expect(alert.to[0]!).toBe('owner@example.com');
     expect(alert.subject).toMatch(/^\[NOT STORED: reply by hand\]/);
-    for (const part of ['Amira Khan', 'amira@example.com', '+971501234567', 'Two bedrooms in Dubai Hills, cash buyer.', 'Automated reply: not_stored']) expect(alert.textContent).toContain(part);
+    for (const part of ['Amira Khan', 'amira@example.com', '+971501234567', 'Two bedrooms in Dubai Hills, cash buyer.', 'Automated reply: not_stored']) expect(alert.text).toContain(part);
   });
 
   it('events cannot be written: the lead is still stored, replied to and alerted (202)', async () => {
@@ -728,7 +720,7 @@ describe('never lose an enquiry, in workerd (B2)', () => {
     const res = await post(lead(), e);
     expect(res.status).toBe(202);
     expect(await rows('SELECT id FROM leads')).toHaveLength(1);
-    expect(brevo()).toHaveLength(2); // acknowledgment + owner alert
+    expect(resend()).toHaveLength(2); // acknowledgment + owner alert
   });
 
   it('an unexpected failure anywhere is a JSON 500 that keeps the CORS header (no CORS error in the browser)', async () => {
@@ -753,6 +745,6 @@ describe('never lose an enquiry, in workerd (B2)', () => {
     const res = await post(lead(), { ...baseEnv(LIVE), KV: kv } as Env);
     expect(res.status).toBe(202);
     expect(await rows('SELECT id FROM leads')).toHaveLength(1);
-    expect(brevo()).toHaveLength(1); // the owner alert only
+    expect(resend()).toHaveLength(1); // the owner alert only
   });
 });
