@@ -113,11 +113,11 @@ test('Insights Q3 top 8 cards: common name first, the DLD name under it; no brac
   const h = renderTableCards('q3', b.table, b.chart, b.src);
   const cards = cardsOf(h);
   assert.deepEqual(cards.map((c) => [texts(c, 'dc-name')[0], texts(c, 'dc-official')[0] ?? '']), [
-    ['Dubai South', 'DLD: Madinat Al Mataar'], ['City of Arabia', 'DLD: Wadi Al Safa 4'], ['Jebel Ali Village, Al Furjan, Discovery Gardens', 'DLD: Jabal Ali First'],
+    ['Dubai South', 'DLD: Madinat Al Mataar'], ['City of Arabia', 'DLD: Wadi Al Safa 4'], ['Al Yufrah 1', ''], ['Jebel Ali Village, Al Furjan, Discovery Gardens', 'DLD: Jabal Ali First'],
     ['Dubai Marina, Dubai Harbour', 'DLD: Marsa Dubai'], ['Jumeirah Village Circle', 'DLD: Al Barsha South Fourth'], ['Business Bay', ''],
-    ['Al Yufrah 1', ''], ['Dubailand Residence Complex', 'DLD: Wadi Al Safa 5'],
+    ['Dubailand Residence Complex', 'DLD: Wadi Al Safa 5'],
   ]);
-  assert.match(cards[0], /aria-label="Dubai South: AED 4\.51bn in Q3 2025, AED 5\.97bn in Q3 2026, change \+32%"/);
+  assert.match(cards[0], /aria-label="Dubai South: AED 4\.51bn in Q3 2025, AED 5\.96bn in Q3 2026, change \+32%"/);
   // The quarter table is not a DLD area table: its labels stay whole.
   const q = a.body.find((x) => x.table?.head[0] === 'Quarter');
   assert.deepEqual(cardsOf(renderTableCards('q', q.table, q.chart, q.src)).map((c) => texts(c, 'dc-name')[0]), ['Q1 (Jan to Mar)', 'Q2 (Apr to Jun)', 'Q3 (Jul to Sep)', 'Jan to Sep']);
@@ -373,8 +373,8 @@ test('every published comparison table in src/data/insights declares a valid cha
 test('the Q3 top 8 chart: Q3 2025 values are chart-only and every one agrees with the published change', () => {
   const a = articles().find((x) => x.slug === 'dubai-2026-so-far-official-numbers');
   const b = a.body.find((x) => x.table?.head[1] === 'Q3 2026 (AED bn)');
-  assert.deepEqual(b.chart.earlier, { label: 'Q3 2025', values: ['4.51', '2.89', '4.45', '5.70', '5.88', '9.64', '2.34', '3.78'] });
-  assert.deepEqual(b.table.head, ['DLD area (common name)', 'Q3 2026 (AED bn)', 'Change vs Q3 2025', 'Off-plan share of sales'], 'the table itself is unchanged');
+  assert.deepEqual(b.chart.earlier, { label: 'Q3 2025', values: ['4.51', '2.89', '2.34', '4.45', '5.70', '5.88', '9.63', '3.78'] });
+  assert.deepEqual(b.table.head, ['DLD area (common name)', 'Q3 2026 (AED bn)', 'Change vs Q3 2025', 'Off-plan share, by number of sales'], 'the table head');
   for (const v of b.chart.earlier.values) assert.equal(JSON.stringify(b.table).includes(`"${v}"`), false, `${v} is not in the table`);
 });
 

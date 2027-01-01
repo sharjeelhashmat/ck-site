@@ -3,7 +3,7 @@
   "author": "Sharjeel Hashmat",
   "reviewer": "Sharjeel Hashmat",
   "publishedOn": "2026-11-05",
-  "updatedOn": "2026-11-05",
+  "updatedOn": "2027-01-01",
   "geography": "Dubai",
   "slug": "dubai-2026-so-far-official-numbers",
   "series": "Sharjeel's Market View",
@@ -18,7 +18,7 @@
       "h": "The numbers"
     },
     {
-      "p": "Dubai residential sales were worth AED 251.3 billion from January to September 2026, down 25% from AED 335.8 billion in the same nine months of 2025. The year started stronger than 2025 and then turned.",
+      "p": "Dubai residential sales were worth AED 251.7 billion from January to September 2026, down 25% from AED 335.6 billion in the same nine months of 2025 (Dubai Land Department transaction records as of 26 November 2026). The year started stronger than 2025 and then turned.",
       "src": [
         1
       ]
@@ -40,20 +40,20 @@
           ],
           [
             "Q2 (Apr to Jun)",
-            "112.5",
+            "112.4",
             "75.4",
             "−33%"
           ],
           [
             "Q3 (Jul to Sep)",
             "126.7",
-            "68.4",
+            "68.9",
             "−46%"
           ],
           [
             "Jan to Sep",
-            "335.8",
-            "251.3",
+            "335.6",
+            "251.7",
             "−25%"
           ]
         ]
@@ -61,7 +61,7 @@
       "chart": {
         "title": "Dubai residential sales value by quarter, 2025 against 2026, in AED billion",
         "source": "Dubai Land Department, Real Estate Transactions open data",
-        "period": "Residential sales value in AED bn, each period of 2025 against the same months of 2026, as the records stood on 30 October 2026",
+        "period": "Residential sales value in AED bn, each period of 2025 against the same months of 2026, as the records stood on 26 November 2026",
         "label": 0,
         "earlier": {
           "label": "2025",
@@ -78,7 +78,7 @@
       ]
     },
     {
-      "p": "These are residential sales only: homes sold, by registration date, across every Dubai area. Mortgages, gifts, land and commercial deals are excluded.",
+      "p": "These are residential sales only: every sale the Dubai Land Department registers for residential use, by registration date, across every Dubai area. That includes plots of land registered for residential use. Mortgages, gifts and commercial deals are excluded.",
       "src": [
         1
       ]
@@ -87,7 +87,7 @@
       "h": "Q3 was 9% below Q2"
     },
     {
-      "p": "The sharpest drop against last year came in Q3, but against the quarter before it the fall slowed: AED 68.4 billion in Q3 against AED 75.4 billion in Q2. Part of the gap with 2025 is that 2025 itself kept rising through Q3. Press reports link the change to regional uncertainty since late February 2026 (press-reported, not in the official data).",
+      "p": "The sharpest drop against last year came in Q3, but against the quarter before it the fall slowed: AED 68.9 billion in Q3 2026 against AED 75.4 billion in Q2 2026 (Dubai Land Department transaction records as of 26 November 2026). Part of the gap with 2025 is that 2025 itself kept rising through Q3. Press reports link the change to regional uncertainty since late February 2026 (press-reported by The National, 7 October 2026, not in the official data).",
       "src": [
         1,
         2
@@ -97,7 +97,7 @@
       "h": "Where the money went in Q3"
     },
     {
-      "p": "The eight areas with the most residential sales value in Q3 2026, with the change against Q3 2025 and the share sold off plan:"
+      "p": "The eight areas with the most residential sales value in Q3 2026, with the change against Q3 2025 and the share of sales, by number, that were off plan (Dubai Land Department transaction records as of 26 November 2026):"
     },
     {
       "table": {
@@ -105,12 +105,12 @@
           "DLD area (common name)",
           "Q3 2026 (AED bn)",
           "Change vs Q3 2025",
-          "Off-plan share of sales"
+          "Off-plan share, by number of sales"
         ],
         "rows": [
           [
             "Madinat Al Mataar (Dubai South)",
-            "5.97",
+            "5.96",
             "+32%",
             "97%"
           ],
@@ -119,6 +119,12 @@
             "4.32",
             "+50%",
             "97%"
+          ],
+          [
+            "Al Yufrah 1",
+            "2.81",
+            "+20%",
+            "76%"
           ],
           [
             "Jabal Ali First (Jebel Ali Village, Al Furjan, Discovery Gardens)",
@@ -130,7 +136,7 @@
             "Marsa Dubai (Dubai Marina, Dubai Harbour)",
             "2.66",
             "−53%",
-            "13%"
+            "12%"
           ],
           [
             "Al Barsha South Fourth (Jumeirah Village Circle)",
@@ -145,12 +151,6 @@
             "38%"
           ],
           [
-            "Al Yufrah 1",
-            "2.32",
-            "−1%",
-            "81%"
-          ],
-          [
             "Wadi Al Safa 5 (Dubailand Residence Complex)",
             "2.31",
             "−39%",
@@ -161,18 +161,18 @@
       "chart": {
         "title": "Residential sales value in Q3 2025 against Q3 2026 for the eight areas with the most sales in Q3 2026, in AED billion",
         "source": "Dubai Land Department, Real Estate Transactions open data",
-        "period": "Residential sales value in AED bn, Q3 2025 (Jul to Sep) against Q3 2026, as the records stood on 30 October 2026",
+        "period": "Residential sales value in AED bn, Q3 2025 (Jul to Sep) against Q3 2026, as the records stood on 26 November 2026",
         "label": 0,
         "earlier": {
           "label": "Q3 2025",
           "values": [
             "4.51",
             "2.89",
+            "2.34",
             "4.45",
             "5.70",
             "5.88",
-            "9.64",
-            "2.34",
+            "9.63",
             "3.78"
           ]
         },
@@ -187,15 +187,24 @@
       ]
     },
     {
-      "p": "The two areas that grew are both almost entirely off-plan master plans. The established, mostly resale districts in the list all fell by more than a third."
+      "p": "Three of the eight grew, and off-plan sales were most of the deals in all three: 97% in Dubai South, 97% in City of Arabia and 76% in Al Yufrah 1. The other five each fell by more than a third. Two of those five, Jebel Ali Village with Al Furjan and Discovery Gardens (67%) and Dubailand Residence Complex (76%), also sold mostly off plan, so off-plan sales alone do not explain the growth (Q3 2026, Dubai Land Department transaction records as of 26 November 2026).",
+      "src": [
+        1
+      ]
+    },
+    {
+      "p": "Correction, 1 January 2027: this article first showed Al Yufrah 1 at AED 2.32 billion for Q3 2026, down 1%, using the records as of 30 October 2026. The records as of 26 November 2026 show AED 2.81 billion, up 20%. The other figures here were moved to the same date.",
+      "src": [
+        1
+      ]
     },
     {
       "h": "What these numbers do not tell you"
     },
     {
       "ul": [
-        "**Value is not price.** Value is the number of deals times their size. A 46% fall in value does not mean prices fell 46%; it can come from fewer deals, smaller deals, or both.",
-        "**Registrations can arrive late.** These figures are as the records stood on 30 October 2026. Late registrations can still add to recent months.",
+        "**Value is not price.** Value is the number of deals times their size. The 46% fall in Q3 value (Dubai Land Department records, Q3 2026 against Q3 2025) does not mean prices fell 46%; it can come from fewer deals, smaller deals, or both.",
+        "**Registrations can arrive late.** These figures are as the records stood on 26 November 2026. Late registrations can still add to recent months.",
         "**One quarter is one data point.** Nothing here predicts the next quarter."
       ],
       "src": [
@@ -221,10 +230,10 @@
   ],
   "sources": [
     {
-      "name": "Dubai Land Department, Real Estate Transactions open data via Data.Dubai (Open Data Licence): residential sales by registration date, 1 January 2025 to 30 October 2026, aggregated by Sharjeel Hashmat",
+      "name": "Dubai Land Department, Real Estate Transactions open data via Data.Dubai (Open Data Licence): residential sales by registration date, 1 January 2025 to 30 September 2026, as the records stood on 26 November 2026, aggregated by Sharjeel Hashmat",
       "tier": 1,
       "url": "https://data.dubai/en/l/470061",
-      "verifiedOn": "2026-11-05",
+      "verifiedOn": "2027-01-01",
       "undated": true
     },
     {
@@ -238,6 +247,7 @@
   "draftNotes": [
     "Figure check 2026-11-06 against the site's D1 aggregates (Worker /market/areas, as_of 2026-10-30, DLD sync 2026-11-03): residential sales value 2025 Q1 96.52, Q2 112.51, Q3 126.72, Jan to Sep 335.75; 2026 Q1 107.54, Q2 75.37, Q3 68.38, Jan to Sep 251.29 (AED bn). Every figure in both tables matches after rounding.",
     "Off-plan share is by number of sales (off-plan sales over all residential sales in the area), the same measure /areas shows. Madinat Al Mataar reads 96.5% at one decimal, shown as 97%.",
-    "Chart values 2026-11-06 (COPY HOLD until the owner approves): Q3 2025 residential sales value by area, from the same D1 aggregates /areas uses (Worker /market/area/<DLD area>?period=2025-Q3, as_of 2026-10-30), read only: Madinat Al Mataar 4.51, Wadi Al Safa 4 2.89, Jabal Ali First 4.45, Marsa Dubai 5.70, Al Barsha South Fourth 5.88, Business Bay 9.64, Al Yufrah 1 2.34, Wadi Al Safa 5 3.78 (AED bn). Each agrees with the change column within one point. Shown only inside the Q3 chart."
+    "Chart values 2026-11-06 (COPY HOLD until the owner approves): Q3 2025 residential sales value by area, from the same D1 aggregates /areas uses (Worker /market/area/<DLD area>?period=2025-Q3, as_of 2026-10-30), read only: Madinat Al Mataar 4.51, Wadi Al Safa 4 2.89, Jabal Ali First 4.45, Marsa Dubai 5.70, Al Barsha South Fourth 5.88, Business Bay 9.64, Al Yufrah 1 2.34, Wadi Al Safa 5 3.78 (AED bn). Each agrees with the change column within one point. Shown only inside the Q3 chart.",
+    "Correction 2027-01-01 (owner: fix now). Every figure re-read from the site's D1 aggregates (Worker /market/areas, periods 2025-Q1 to 2026-Q3 and 2026-YTD09). January to October 2026 in D1 is the last official DLD write (run of 2026-12-01, as_of 2026-11-26). Al Yufrah 1 Q3 2026 cross-check against Data Dubai's raw registry rows (datadubai.ae): 687 sales, AED 2.84bn, against 2.81bn. Data Dubai tags 282 of them (AED 1.73bn) as commercial land; the official DLD rows carry residential use, which is the only use this sync counts. The change since 30 October matches 49 sales worth AED 0.50bn at The Grove at Sobha Sanctuary, dated 28 August to 29 September 2026. Off-plan share is by number of sales. The old line that land is excluded was wrong: the sync filters on residential use, not on property type."
   ]
 }
