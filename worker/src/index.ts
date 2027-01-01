@@ -20,9 +20,7 @@ export interface Env {
   DB: D1Database;
   KV: KVNamespace;
   TURNSTILE_SECRET: string;
-  BREVO_API_KEY?: string;
   RESEND_API_KEY?: string;
-  EMAIL_PROVIDER?: string;
   UNSUB_SECRET?: string;
   SCORING_JSON?: string;
   OUTBOUND_REPLIES?: string;
@@ -178,7 +176,6 @@ async function newsletterSubscriber(token: string, secret: string | undefined): 
 // One factory for every route's dependencies (audit item 27): the config is read once per request, and the shared D1
 // writers (messages, events) and the owner-alert sender exist once.
 function makeDeps(env: Env, cfg: Config, ctx?: ExecutionContext): { lead: Deps; newsletter: NewsletterDeps; profile: ProfileDeps } {
-  const keys = { resend: env.RESEND_API_KEY, brevo: env.BREVO_API_KEY };
   const outbox = d1Outbox(env.DB);
   // Owner alerts go out after the response (PR 2c item 1d). Without an execution context (tests) they are awaited.
   const defer = ctx ? (work: Promise<unknown>) => ctx.waitUntil(work) : undefined;
@@ -192,7 +189,7 @@ function makeDeps(env: Env, cfg: Config, ctx?: ExecutionContext): { lead: Deps; 
   };
   const notifyOwner = async (subject: string, text: string, idempotencyKey: string) => {
     if (outboundBlockers(cfg, 'alerts').length > 0) throw new Error('no_sender');
-    return sendEmail(cfg.emailProvider, keys, cfg.senders.alerts, cfg.alertEmail, { stream: 'leads', to: cfg.alertEmail, toName: 'Sharjeel Hashmat', subject, text }, idempotencyKey);
+    return sendEmail(env.RESEND_API_KEY, cfg.senders.alerts, cfg.alertEmail, { stream: 'leads', to: cfg.alertEmail, toName: 'Sharjeel Hashmat', subject, text }, idempotencyKey);
   };
 
   const lead: Deps = {
@@ -229,7 +226,7 @@ function makeDeps(env: Env, cfg: Config, ctx?: ExecutionContext): { lead: Deps; 
     async send(msg, idempotencyKey) {
       const sender = cfg.senders[msg.stream];
       if (!sender.email || !cfg.replyTo) throw new Error('no_sender');
-      return sendEmail(cfg.emailProvider, keys, sender, cfg.replyTo, msg, idempotencyKey);
+      return sendEmail(env.RESEND_API_KEY, sender, cfg.replyTo, msg, idempotencyKey);
     },
     async alertOwner(p: AlertPayload, idempotencyKey) {
       const l = p.lead;
@@ -265,7 +262,7 @@ function makeDeps(env: Env, cfg: Config, ctx?: ExecutionContext): { lead: Deps; 
     async send(msg, idempotencyKey) {
       const sender = cfg.senders.news;
       if (!sender.email || !cfg.replyTo) throw new Error('no_sender');
-      return sendEmail(cfg.emailProvider, keys, sender, cfg.replyTo, msg, idempotencyKey);
+      return sendEmail(env.RESEND_API_KEY, sender, cfg.replyTo, msg, idempotencyKey);
     },
   };
 
@@ -328,7 +325,6 @@ export default {
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (event.cron === MONITOR_CRON) {
       const cfg = readConfig(env as unknown as Record<string, string | undefined>);
-      const keys = { resend: env.RESEND_API_KEY, brevo: env.BREVO_API_KEY };
       ctx.waitUntil(runMonitor({
         now: () => new Date(),
         fetch: (u, i) => fetch(u, i),
@@ -338,7 +334,7 @@ export default {
         publish: () => publishMonthly(env.DB, new Date()),
         alert: async (subject, text, key) => {
           if (outboundBlockers(cfg, 'alerts').length > 0) throw new Error('no_sender');
-          return sendEmail(cfg.emailProvider, keys, cfg.senders.alerts, cfg.alertEmail, { stream: 'leads', to: cfg.alertEmail, toName: 'Sharjeel Hashmat', subject, text }, key);
+          return sendEmail(env.RESEND_API_KEY, cfg.senders.alerts, cfg.alertEmail, { stream: 'leads', to: cfg.alertEmail, toName: 'Sharjeel Hashmat', subject, text }, key);
         },
       }).then(
         (r) => console.log('monitor', JSON.stringify({ checks: r.checks.map((c) => `${c.name}:${c.ok ? 'ok' : 'FAIL'}`), sent: r.sent.length, errors: r.errors })),

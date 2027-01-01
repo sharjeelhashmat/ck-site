@@ -36,18 +36,16 @@ describe('outbound gate', () => {
     expect(c.senders.alerts.name).toBe('Lead desk');
     expect(c.senders.news.name).toBe('The Compass Key Monthly');
   });
-  it('provider defaults to brevo (backward compatible) and needs its own key', () => {
-    const { BREVO_API_KEY: _drop, ...noKey } = goodEnv;
-    expect(outboundBlockers(readConfig(noKey), 'replies'), 'replies').toEqual(['BREVO_API_KEY not set']);
+  it('needs the Resend key, for every channel', () => {
+    const { RESEND_API_KEY: _drop, ...noKey } = goodEnv;
+    for (const ch of ['replies', 'newsletter', 'alerts'] as const) expect(outboundBlockers(readConfig(noKey), ch), ch).toContain('RESEND_API_KEY not set');
+    expect(outboundBlockers(readConfig(noKey), 'replies'), 'replies').toEqual(['RESEND_API_KEY not set']);
   });
-  it('resend provider uses RESEND_API_KEY, not the Brevo key', () => {
-    const { BREVO_API_KEY: _drop, ...noBrevo } = goodEnv;
-    expect(outboundBlockers(readConfig({ ...noBrevo, EMAIL_PROVIDER: 'resend', RESEND_API_KEY: 'k' }), 'replies'), 'replies').toEqual([]);
-    expect(outboundBlockers(readConfig({ ...goodEnv, EMAIL_PROVIDER: 'resend' }), 'replies'), 'replies').toEqual(['RESEND_API_KEY not set']);
-    expect(readConfig({ ...goodEnv, EMAIL_PROVIDER: ' Resend ' }).emailProvider).toBe('resend');
-  });
-  it('an unknown provider value blocks outbound', () => {
-    expect(outboundBlockers(readConfig({ ...goodEnv, EMAIL_PROVIDER: 'mailgun' }), 'replies'), 'replies').toContain('EMAIL_PROVIDER must be resend or brevo');
+  it('the retired Brevo settings are ignored: they neither open nor switch a channel', () => {
+    const { RESEND_API_KEY: _drop, ...noKey } = goodEnv;
+    const old = { EMAIL_PROVIDER: 'brevo', BREVO_API_KEY: 'b' };
+    expect(outboundBlockers(readConfig({ ...noKey, ...old }), 'replies')).toEqual(['RESEND_API_KEY not set']);
+    expect(outboundBlockers(readConfig({ ...goodEnv, ...old }), 'replies')).toEqual([]);
   });
 });
 

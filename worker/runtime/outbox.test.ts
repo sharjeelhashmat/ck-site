@@ -98,8 +98,7 @@ describe('outbox: lead replies', () => {
     let attempts = 0;
     stubFetch(calls, {
       siteverify: verified('lead'),
-      email: (url) => {
-        if (!url.includes('resend')) return Response.json({ messageId: 'x' });
+      email: () => {
         const to = JSON.parse(JSON.stringify(calls.at(-1)!.body)).to[0];
         if (to === 'owner@example.com') return Response.json({ id: 'alert' });
         attempts += 1;

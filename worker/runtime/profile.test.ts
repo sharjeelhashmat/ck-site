@@ -7,7 +7,7 @@ const cf = env as unknown as Env;
 const ORIGIN = 'https://sharjeelhashmat.com';
 const e = (): Env =>
   ({
-    ...cf, ...OPEN_LIMITS, TURNSTILE_SECRET: 's', BREVO_API_KEY: 'b', RESEND_API_KEY: 'r', EMAIL_PROVIDER: 'resend', UNSUB_SECRET: 'u',
+    ...cf, ...OPEN_LIMITS, TURNSTILE_SECRET: 's', RESEND_API_KEY: 'r', UNSUB_SECRET: 'u',
     SITE_URL: ORIGIN, WORKER_URL: 'https://ck-lead-worker.example.workers.dev', FROM_ALERTS_EMAIL: 'alerts@mail.sharjeelhashmat.com',
     REPLY_TO: 'hello@sharjeelhashmat.com', ALERT_EMAIL: 'owner@example.com', OUTBOUND_REPLIES: 'off',
   }) as Env;

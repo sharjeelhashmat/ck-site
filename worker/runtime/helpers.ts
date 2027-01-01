@@ -11,9 +11,8 @@ export const ORIGIN = 'https://sharjeelhashmat.com';
 export const STAGING = 'https://ck-site-staging.sharjeelhashmat.workers.dev';
 export const SITEVERIFY = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 export const RESEND = 'https://api.resend.com/emails';
-export const BREVO = 'https://api.brevo.com/v3/smtp/email';
-// The two email providers' API hosts (exact hostnames, never a substring of the URL).
-export const EMAIL_HOSTS = ['api.resend.com', 'api.brevo.com'];
+// The email provider's API host (an exact hostname, never a substring of the URL).
+export const EMAIL_HOSTS = ['api.resend.com'];
 /** Lower-cased hostname of a URL, '' when it does not parse. */
 export const hostOf = (url: string) => { try { return new URL(url).hostname.toLowerCase(); } catch { return ''; } };
 
@@ -27,9 +26,7 @@ export const baseEnv = (over: Record<string, unknown> = {}): Env =>
     ...cf,
     ...OPEN_LIMITS,
     TURNSTILE_SECRET: 'test-secret',
-    BREVO_API_KEY: 'brevo-test',
     RESEND_API_KEY: 're_test',
-    EMAIL_PROVIDER: 'resend',
     UNSUB_SECRET: 'unsub-test-secret',
     SITE_URL: ORIGIN,
     WORKER_URL: 'https://ck-lead-worker.example.workers.dev',
@@ -90,10 +87,10 @@ export function stubFetch(calls: Call[], opts: { siteverify?: (token: string) =>
       const out = opts.siteverify?.(token) ?? { success: token === 'ok' || token.startsWith('ok:'), hostname: 'sharjeelhashmat.com', action: token.startsWith('ok:') ? token.slice(3) : undefined };
       return Response.json(out);
     }
-    if (url === RESEND || url === BREVO) {
+    if (url === RESEND) {
       calls.push({ url, body: JSON.parse(init?.body as string), headers });
       if (opts.email) return opts.email(url, calls.length);
-      return url === RESEND ? Response.json({ id: `re-${calls.length}` }) : Response.json({ messageId: `m-${calls.length}` }, { status: 201 });
+      return Response.json({ id: `re-${calls.length}` });
     }
     return new Response('unexpected outbound call: ' + url, { status: 500 });
   });

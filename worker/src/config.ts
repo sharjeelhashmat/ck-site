@@ -1,5 +1,4 @@
 import { parseWeights, type ScoringWeights } from './scoring';
-import type { EmailProvider } from './send';
 
 export interface Sender {
   email: string;
@@ -32,8 +31,6 @@ export interface Config {
   mailboxConfirmed: boolean;
   alertEmail: string;
   dailySendCap: number;
-  emailProvider: EmailProvider;
-  emailProviderValid: boolean;
   hasEmailKey: boolean;
   hasUnsubSecret: boolean;
   weights: ScoringWeights;
@@ -42,8 +39,6 @@ export interface Config {
 
 export function readConfig(env: Record<string, string | undefined>): Config {
   const cap = Number.parseInt(env.DAILY_SEND_CAP ?? '', 10);
-  const rawProvider = (env.EMAIL_PROVIDER ?? 'brevo').trim().toLowerCase();
-  const emailProvider: EmailProvider = rawProvider === 'resend' ? 'resend' : 'brevo';
   const on = (v: string) => v.trim().toLowerCase() === 'on';
   // Fallback for one release: a reply or newsletter switch that is unset follows the old OUTBOUND, when that is set.
   // Owner alerts were never gated by OUTBOUND, so an unset OUTBOUND_ALERTS stays "on".
@@ -72,9 +67,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     mailboxConfirmed: (env.MAILBOX_CONFIRMED ?? 'no').toLowerCase() === 'yes',
     alertEmail: (env.ALERT_EMAIL ?? '').trim(),
     dailySendCap: Number.isFinite(cap) && cap > 0 ? cap : 80,
-    emailProvider,
-    emailProviderValid: rawProvider === 'resend' || rawProvider === 'brevo',
-    hasEmailKey: emailProvider === 'resend' ? Boolean(env.RESEND_API_KEY) : Boolean(env.BREVO_API_KEY),
+    hasEmailKey: Boolean(env.RESEND_API_KEY),
     hasUnsubSecret: Boolean(env.UNSUB_SECRET),
     weights: parseWeights(env.SCORING_JSON),
     // Package B: when "true", a lead must carry a valid phone. Stays "false" until the domain cutover.
@@ -121,7 +114,7 @@ export function outboundBlockers(c: Config, channel: Channel): string[] {
     if (!c.outboundAlerts) b.push('OUTBOUND_ALERTS is off');
     if (!c.alertEmail) b.push('ALERT_EMAIL not set');
     if (!c.senders.alerts.email) b.push('FROM_ALERTS_EMAIL not set');
-    if (!c.hasEmailKey) b.push(c.emailProvider === 'resend' ? 'RESEND_API_KEY not set' : 'BREVO_API_KEY not set');
+    if (!c.hasEmailKey) b.push('RESEND_API_KEY not set');
     return b;
   }
   if (channel === 'replies' && !c.outboundReplies) b.push('OUTBOUND_REPLIES is off');
@@ -142,8 +135,7 @@ export function outboundBlockers(c: Config, channel: Channel): string[] {
   if (!c.replyTo) b.push('REPLY_TO not set');
   if (!c.mailboxConfirmed) b.push('MAILBOX_CONFIRMED is not yes (Reply-To mailbox must exist first)');
   if (!c.alertEmail) b.push('ALERT_EMAIL not set');
-  if (!c.emailProviderValid) b.push('EMAIL_PROVIDER must be resend or brevo');
-  if (!c.hasEmailKey) b.push(c.emailProvider === 'resend' ? 'RESEND_API_KEY not set' : 'BREVO_API_KEY not set');
+  if (!c.hasEmailKey) b.push('RESEND_API_KEY not set');
   if (!c.hasUnsubSecret) b.push('UNSUB_SECRET not set');
   return b;
 }

@@ -22,7 +22,7 @@ describe('delivery smoke: guards', () => {
 
   it('the local Worker gets the test switch, replies and the welcome on, owner alerts off, no staging origin', () => {
     const v = smokeVars('secret-for-this-run');
-    expect(v).toMatchObject({ ALLOW_TEST_TURNSTILE: 'yes', TURNSTILE_SECRET: '1x0000000000000000000000000000000AA', OUTBOUND_REPLIES: 'on', OUTBOUND_NEWSLETTER: 'on', OUTBOUND_ALERTS: 'off', EMAIL_PROVIDER: 'resend', STAGING_ORIGIN: '' });
+    expect(v).toMatchObject({ ALLOW_TEST_TURNSTILE: 'yes', TURNSTILE_SECRET: '1x0000000000000000000000000000000AA', OUTBOUND_REPLIES: 'on', OUTBOUND_NEWSLETTER: 'on', OUTBOUND_ALERTS: 'off', STAGING_ORIGIN: '' });
     expect(v.ALERT_EMAIL).toMatch(/@resend\.dev$/);
     expect(Object.keys(v)).not.toContain('RESEND_API_KEY');
   });
