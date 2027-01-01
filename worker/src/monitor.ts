@@ -12,6 +12,8 @@
 //            read at most 8 days old.
 //   publish  from the 5th 09:00 Dubai the website shows the previous month; a month that is not complete yet is never
 //            published, so this fails (and alerts) until the data covers it and the next run publishes.
+// Every run also records its time in KV (MONITOR_BEAT_KEY), which /market/status?v=2 shows as monitor_at: GitHub's uptime check reads
+// it, so a monitor that stopped running is noticed (its own emails cannot report that). 48 KV writes a day (free: 1,000).
 // State (failing since, last alert) is kept in KV under one key. The owner gets ONE email when a check starts failing,
 // a reminder at most once a day while it keeps failing, and one email when it recovers. Nothing else is sent, so the
 // alerts stay far inside the email provider's daily limit. No personal data is read or sent.
@@ -21,6 +23,7 @@ export const MONITOR_CRON = '7,37 * * * *';
 /** The public site root, the same target as .github/uptime-targets.json. A fixed constant, never taken from input. */
 export const MONITOR_SITE_URL = 'https://www.sharjeelhashmat.com/';
 export const MONITOR_STATE_KEY = 'monitor:state:v1';
+export const MONITOR_BEAT_KEY = 'monitor:beat:v1';
 export const STALE_DAYS = 3;
 export const AS_OF_STALE_DAYS = 7;
 export const ADREC_STALE_DAYS = 8;
@@ -97,6 +100,16 @@ export async function checkPublish(d: MonitorDeps): Promise<CheckResult> {
   }
 }
 
+/** When the monitor last finished a run (ISO), or null: never, or KV could not be read. Never throws. */
+export async function monitorBeat(kv: KVNamespace): Promise<string | null> {
+  try {
+    const t = await kv.get(MONITOR_BEAT_KEY);
+    return t && !Number.isNaN(Date.parse(t)) ? new Date(t).toISOString() : null;
+  } catch {
+    return null;
+  }
+}
+
 async function readState(kv: KVNamespace): Promise<MonitorState> {
   try {
     const raw = await kv.get(MONITOR_STATE_KEY);
@@ -170,9 +183,11 @@ export async function runMonitor(d: MonitorDeps): Promise<{ checks: CheckResult[
       errors.push(`start email not sent (${safeError(e)})`);
     }
   }
-  // KV is written only when something changed (a handful of writes a week, far inside the free plan).
+  // The state is written only when something changed.
   if (JSON.stringify(state) !== JSON.stringify(before)) {
     try { await d.kv.put(MONITOR_STATE_KEY, JSON.stringify(state)); } catch (e) { errors.push(`state not saved (${safeError(e)})`); }
   }
+  // Last, so it means a whole run finished, whatever the checks found.
+  try { await d.kv.put(MONITOR_BEAT_KEY, iso); } catch (e) { errors.push(`beat not saved (${safeError(e)})`); }
   return { checks, sent, errors };
 }
