@@ -288,7 +288,7 @@ function memoKey(pathname: string, period: string | null, area: string | null, l
 }
 
 /** Routes /market/*. Returns null for any other path. GET (and OPTIONS) only; read-only, publicly cacheable for an hour. */
-export async function handleMarket(req: Request, url: URL, db: D1Database, corsOrigin: string | undefined): Promise<Response | null> {
+export async function handleMarket(req: Request, url: URL, db: D1Database, corsOrigin: string | undefined, monitorAt: () => Promise<string | null> = async () => null): Promise<Response | null> {
   if (!url.pathname.startsWith('/market/')) return null;
   const isStatus = url.pathname === '/market/status';
   const headers: Record<string, string> = { 'content-type': 'application/json', 'x-content-type-options': 'nosniff', 'cache-control': isStatus ? 'public, max-age=300' : 'public, max-age=3600', vary: 'origin' };
@@ -309,7 +309,12 @@ export async function handleMarket(req: Request, url: URL, db: D1Database, corsO
   if (hit !== null) return new Response(hit, { status: 200, headers });
   let out: Served;
   try {
-    if (isStatus) out = await marketStatus(db, url.searchParams.get('v') === '2');
+    if (isStatus) {
+      const v2 = url.searchParams.get('v') === '2';
+      out = await marketStatus(db, v2);
+      // ?v=2 also says when the health monitor last finished a run (src/monitor.ts), for GitHub's uptime check.
+      if (v2) out = { status: out.status, body: { ...(out.body as object), monitor_at: await monitorAt() } };
+    }
     else if (url.pathname === '/market/launches') out = await marketLaunches(db, latest);
     else if (url.pathname === '/market/areas') out = await marketAreas(db, period, latest);
     else if (area !== null) out = await marketArea(db, area, period, latest);

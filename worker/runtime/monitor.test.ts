@@ -3,7 +3,7 @@
 import { env } from 'cloudflare:workers';
 import { beforeEach, describe, expect, it } from 'vitest';
 import worker, { type Env } from '../src/index';
-import { MONITOR_CRON, MONITOR_STATE_KEY, runMonitor, type MonitorDeps } from '../src/monitor';
+import { MONITOR_BEAT_KEY, MONITOR_CRON, MONITOR_STATE_KEY, monitorBeat, runMonitor, type MonitorDeps } from '../src/monitor';
 
 const cf = env as unknown as Env;
 const T0 = new Date('2026-12-15T12:07:00Z');
@@ -181,6 +181,30 @@ describe('alert timing', () => {
     await runMonitor(x.d);
     expect(x.mails.map((m) => m.subject).sort()).toEqual(['ALERT: Market data check failed', 'ALERT: Website check failed']);
     expect(new Set(x.mails.map((m) => m.key)).size).toBe(2);
+  });
+});
+
+describe('monitor_at on /market/status?v=2 (read by the GitHub uptime check)', () => {
+  const beat = async () => ((await (await worker.fetch(new Request('https://api.test/market/status?v=2'), cf)).json()) as { monitor_at: unknown }).monitor_at;
+  beforeEach(async () => { await cf.KV.delete(MONITOR_BEAT_KEY); });
+
+  it('null before the first run, then the time of the last run, also when every check fails', async () => {
+    expect(await beat()).toBeNull();
+    await syncRun('r1', daysAgo(1));
+    await runMonitor(deps().d);
+    expect(await beat()).toBe(T0.toISOString());
+    await runMonitor(deps({ now: at(0.5), site: 'throw', publish: 'throw', alertFails: true }).d);
+    expect(await beat()).toBe(at(0.5).toISOString());
+  });
+  it('a KV failure never breaks the status or the run; the plain status keeps its two keys and /health its exact body', async () => {
+    const broken = { get: async () => { throw new Error('kv'); }, put: async () => { throw new Error('kv'); } } as unknown as KVNamespace;
+    expect(await monitorBeat(broken)).toBeNull();
+    const get = async (path: string) => (await worker.fetch(new Request(`https://api.test${path}`), { ...cf, KV: broken })).json();
+    expect(await get('/market/status?v=2')).toMatchObject({ monitor_at: null, dld_quota_hit_at: null });
+    expect(Object.keys((await get('/market/status')) as object)).toEqual(['dld_synced_at', 'adrec_synced_at']);
+    expect(await get('/health')).toEqual({ ok: true });
+    await syncRun('r1', daysAgo(1));
+    expect((await runMonitor({ ...deps().d, kv: broken })).errors).toContain('beat not saved (kv)');
   });
 });
 

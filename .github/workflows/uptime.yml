@@ -4,6 +4,9 @@ name: uptime
 # read-only permissions. Targets come from ONE file, .github/uptime-targets.json (staging now; the go-live brief swaps
 # them to the domain). Each check makes up to 3 attempts with a 10 s timeout:
 #   site root 200; Worker /health 200; Worker /market/status: the newest DLD write is at most 8 days old.
+#   Worker /market/status?v=2 monitor_at: the Worker's own 30-minute monitor finished a run in the last 3 hours.
+# GitHub delays and drops scheduled runs (about 4 of 48 a day here, whatever the minute), so the real 30-minute check is
+# the Cloudflare monitor (worker/src/monitor.ts, live since 2026-12-16). This workflow is the backup that watches it.
 # A null or unreadable /market/status is unknown, not stale (the Worker returns nulls on a transient D1 read error):
 # it is read again after 60 s, and fails only if it is unknown twice or a real timestamp is older than 8 days (the same
 # rule as market-data-sync's Stale-data check). A failed check fails the job, so GitHub emails the owner.
@@ -54,6 +57,24 @@ jobs:
             [ "$i" = 3 ] || sleep 5
           done
           echo "::error title=Worker down::$WORKER_HEALTH_URL did not return 200 in 3 attempts"; exit 1
+      - name: Cloudflare monitor ran in the last 3 hours
+        run: |
+          for i in 1 2 3; do
+            b=$(curl -sS -f --max-time 10 -H 'cache-control: no-cache' "$MARKET_STATUS_URL?v=2") || b=''
+            state=$(jq -r 'if has("monitor_at") then (.monitor_at // "null") else "absent" end' <<<"$b" 2>/dev/null) || state=''
+            echo "attempt $i: monitor_at ${state:-unreadable}"
+            # A Worker from before this field: nothing to check yet.
+            if [ "$state" = absent ]; then echo "::notice title=Monitor time not reported::the deployed Worker does not report monitor_at yet"; exit 0; fi
+            if [ -n "$state" ] && [ "$state" != null ]; then
+              ts=$(date -u -d "$state" +%s) || { echo "::error title=Monitor time invalid::$state"; exit 1; }
+              age=$(( ( $(date -u +%s) - ts ) / 60 ))
+              echo "the monitor last finished ${age} min ago"
+              [ "$age" -le 180 ] && exit 0
+              echo "::error title=Health monitor stopped::the Cloudflare monitor last finished a run at $state, over 3 hours ago"; exit 1
+            fi
+            [ "$i" = 3 ] || sleep 20
+          done
+          echo "::error title=Health monitor unknown::$MARKET_STATUS_URL?v=2 gave no monitor time in 3 attempts"; exit 1
       - name: Market data at most 8 days old
         run: |
           # Prints the DLD timestamp, or nothing when the answer is unknown (unreachable, not JSON, or null).

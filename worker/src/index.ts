@@ -1,4 +1,4 @@
-import { MONITOR_CRON, MONITOR_SITE_URL, runMonitor } from './monitor';
+import { MONITOR_CRON, MONITOR_SITE_URL, monitorBeat, runMonitor } from './monitor';
 import { outboundBlockers, readConfig, type Config } from './config';
 import { sha256Hex } from './hash';
 import { subscribe, unsubscribeFeedbackForm, validateFeedback, type NewsletterDeps } from './newsletter';
@@ -364,7 +364,7 @@ async function handle(req: Request, env: Env, ctx?: ExecutionContext): Promise<R
   if (await overLimit(env, req, url.pathname)) return tooMany(url.pathname, corsOrigin, leadCors);
 
   // Read-only market figures (aggregates only) for the site's /areas, area guide and /new-launches pages.
-  const market = await handleMarket(req, url, env.DB, leadCors);
+  const market = await handleMarket(req, url, env.DB, leadCors, () => monitorBeat(env.KV));
   if (market) return market;
 
   if (url.pathname === '/lead') {
