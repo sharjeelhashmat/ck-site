@@ -7,6 +7,8 @@
 //   data/market/launches.json    GET /market/launches?view=latest            (Dubai projects, Abu Dhabi year to date)
 // view=latest (owner decision 2026-12-15): posts and drafts always use the newest figures, refreshed twice a day; the
 // website's own figures are the Worker's monthly copy (published on the 5th) and are not what this branch holds.
+//   data/market/new-projects.json  NOT the Worker: projects by DLD registration date, from Data Dubai (new-projects.ts). An
+//                                  extra for posts: when it cannot be read the last good copy stays and the rest is written.
 //   data/market/manifest.json    schema, fetched_at, the Worker, the as_of dates, each file's endpoint and sha256
 //   README.md
 // Every answer is checked against its exact shape and scanned for anything that looks like a credential before a single
@@ -20,6 +22,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseStatus } from './gate.ts';
+import { checkNewProjects, fetchNewProjects, NEW_PROJECTS_FILE } from './new-projects.ts';
 
 /** The production Worker. A fixed constant: never taken from an input. */
 export const WORKER = 'https://ck-lead-worker.sharjeelhashmat.workers.dev';
@@ -212,15 +215,22 @@ Do not edit it by hand; the next snapshot replaces every file.
 | File | Worker endpoint | Raw URL |
 | --- | --- | --- |
 ${ENDPOINTS.map((e) => `| data/market/${e.file} | GET ${e.path} | ${REPO_RAW}/data/market/${e.file} |`).join('\n')}
+| data/market/${NEW_PROJECTS_FILE} | (from datadubai.ae, see below) | ${REPO_RAW}/data/market/${NEW_PROJECTS_FILE} |
 | data/market/manifest.json | (written by the job) | ${REPO_RAW}/data/market/manifest.json |
 
-Each data file is the Worker's answer byte for byte, unchanged. Dubai year to date totals are in areas-ytd.json under
+Each file with a Worker endpoint is the Worker's answer byte for byte, unchanged. Dubai year to date totals are in areas-ytd.json under
 dubai.ytd (sales_bn, total_bn, mortgages_bn, as_of); the top 8 Dubai areas are in dubai.top8. Abu Dhabi year to date
 figures are in launches.json under abu_dhabi. This month so far, by area, is in areas-mtd.json (partial is true until
 the month is complete; it has no change against last year, because a part month is not comparable with a whole one).
 
 When areas-ytd.json has backup_from (YYYY-MM), Data.Dubai's official feed was unavailable: the Dubai figures for that month
 onward come from Data Dubai (datadubai.ae), from Dubai Land Department open data, CC BY 4.0. Credit it when you reuse them.
+
+${NEW_PROJECTS_FILE} is a second view of new Dubai projects: how many DLD registered in the 90 days to as_of, and their
+units. Use it when launches.json's dubai.as_of is older. It counts by registration date, launches.json by project start
+date: never compare, add or mix the two. Say "registered with DLD in the 90 days to <as_of>", credit its source_label and
+link its source_url. as_of is the source's last import of the project register (weekly). If a refresh fails, the last good
+copy stays, so check as_of. It is not on the website.
 
 manifest.json holds the schema version, fetched_at (when the job read the Worker), the Worker's address, as_of (the
 date of the newest Dubai transaction data) with the as_of date of every source, and each file's endpoint and sha256.
@@ -229,7 +239,7 @@ the last check. raw.githubusercontent.com may serve a copy up to 5 minutes old.
 `;
 
 const ALLOWED_TOP = new Set(['.git', 'README.md', 'data']);
-const ALLOWED_DATA = new Set([...ENDPOINTS.map((e) => e.file), 'manifest.json']);
+const ALLOWED_DATA = new Set([...ENDPOINTS.map((e) => e.file), NEW_PROJECTS_FILE, 'manifest.json']);
 
 /** The checkout must hold nothing but the branch's own files, so the commit can never pick up anything else. */
 export function checkLayout(dir: string): string[] {
@@ -270,7 +280,8 @@ export async function fetchAll(fetchImpl: typeof fetch): Promise<Fetched[]> {
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
-export function manifest(items: Fetched[], fetchedAt: Date): string {
+export function manifest(items: Fetched[], fetchedAt: Date, newProjects: string | null = null): string {
+  const extra = newProjects === null ? null : checkNewProjects(newProjects);
   const by = Object.fromEntries(items.map((i) => [i.file, i.body])) as Record<string, any>;
   const m = {
     schema: SCHEMA,
@@ -280,11 +291,15 @@ export function manifest(items: Fetched[], fetchedAt: Date): string {
     as_of_by_source: {
       dubai_transactions: by['areas-ytd.json'].dubai.as_of,
       dubai_projects: by['launches.json'].dubai.as_of,
+      ...(extra ? { dubai_new_projects: extra.as_of } : {}),
       abu_dhabi: by['launches.json'].abu_dhabi.as_of,
       dld_synced_at: by['status.json'].dld_synced_at,
       adrec_synced_at: by['status.json'].adrec_synced_at,
     },
-    files: Object.fromEntries(items.map((i) => [i.file, { endpoint: `GET ${i.path}`, raw_url: `${REPO_RAW}/data/market/${i.file}`, sha256: sha256(i.text) }])),
+    files: Object.fromEntries([
+      ...items.map((i) => [i.file, { endpoint: `GET ${i.path}`, raw_url: `${REPO_RAW}/data/market/${i.file}`, sha256: sha256(i.text) }]),
+      ...(extra ? [[NEW_PROJECTS_FILE, { endpoint: extra.source_url, raw_url: `${REPO_RAW}/data/market/${NEW_PROJECTS_FILE}`, sha256: sha256(newProjects!) }]] : []),
+    ]),
   };
   return `${JSON.stringify(m, null, 2)}\n`;
 }
@@ -294,8 +309,9 @@ export interface Result { changed: boolean; files: string[]; problems: string[] 
 /**
  * Check everything, then write (or skip when unchanged). Returns problems instead of writing anything when an answer
  * has the wrong shape, looks like it holds a credential, or the checkout holds anything else.
+ * newProjects: the text of new-projects.json, or null when it could not be read (the branch's last good copy stays).
  */
-export function writeSnapshot(dir: string, items: Fetched[], fetchedAt: Date, env: Record<string, string | undefined>): Result {
+export function writeSnapshot(dir: string, items: Fetched[], fetchedAt: Date, env: Record<string, string | undefined>, newProjects: string | null = null): Result {
   const problems = [...checkLayout(dir)];
   for (const e of ENDPOINTS) {
     const it = items.find((i) => i.file === e.file);
@@ -303,12 +319,16 @@ export function writeSnapshot(dir: string, items: Fetched[], fetchedAt: Date, en
     else problems.push(...e.check(it.body, fetchedAt), ...findSecrets(it.text, env).map((p) => `${e.file}: ${p}`));
   }
   if (problems.length) return { changed: false, files: [], problems };
-  const m = manifest(items, fetchedAt);
+  const held = join(dir, 'data', 'market', NEW_PROJECTS_FILE);
+  const kept = existsSync(held) ? readFileSync(held, 'utf8') : null;
+  const usable = (t: string | null) => t !== null && checkNewProjects(t) !== null && findSecrets(t, env).length === 0;
+  const extra = [newProjects, kept].find(usable) ?? null;
+  const m = manifest(items, fetchedAt, extra);
   const leaks = findSecrets(m.replace(/"sha256": "[0-9a-f]{64}"/g, '"sha256": ""'), env).concat(findSecrets(README, env));
   if (leaks.length) return { changed: false, files: [], problems: leaks.map((p) => `manifest or README: ${p}`) };
 
   const mdir = join(dir, 'data', 'market');
-  const want = new Map<string, string>([...items.map((i) => [join('data', 'market', i.file), i.text] as [string, string]), ['README.md', README]]);
+  const want = new Map<string, string>([...items.map((i) => [join('data', 'market', i.file), i.text] as [string, string]), ...(extra !== null ? [[join('data', 'market', NEW_PROJECTS_FILE), extra] as [string, string]] : []), ['README.md', README]]);
   const same = [...want].every(([rel, t]) => existsSync(join(dir, rel)) && readFileSync(join(dir, rel), 'utf8') === t) && existsSync(join(mdir, 'manifest.json'));
   if (same) return { changed: false, files: [], problems: [] };
   mkdirSync(mdir, { recursive: true });
@@ -340,7 +360,15 @@ async function main(): Promise<void> {
     await new Promise((r) => setTimeout(r, wait * 1000));
   }
   const items = await fetchAll(fetch);
-  const r = writeSnapshot(dir, items, new Date(), process.env);
+  // An extra for posts from another site: its failure is a warning and never stops the Worker's figures.
+  let extra: string | null = null;
+  try {
+    extra = await fetchNewProjects(fetch, new Date());
+    console.log(`${NEW_PROJECTS_FILE}: ${extra.length} bytes ${shapeOf(JSON.parse(extra))}`);
+  } catch (e) {
+    console.log(`::warning title=New projects not refreshed::${e instanceof Error ? e.message : 'unknown error'}. The last good ${NEW_PROJECTS_FILE} stays.`);
+  }
+  const r = writeSnapshot(dir, items, new Date(), process.env, extra);
   for (const it of items) console.log(`${it.file}: ${it.text.length} bytes ${shapeOf(it.body)}`);
   if (r.problems.length) {
     for (const p of r.problems) console.log(`refused: ${p}`);
