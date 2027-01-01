@@ -7,7 +7,7 @@
 //   insights   an archived or draft insight in the sitemap, llms.txt, /insights, any internal link, or built at all
 //   meta       a page title over 60 characters, or a description outside 70 to 160 characters (PR 2 item 21)
 //   privacy    the Privacy page lacks the retention periods: "30 days", "24 months" or "730 days", "12 months" or "365 days"
-//              (a WARNING until PRIVACY_RETENTION_REQUIRED is true), or is missing: it is built in every mode, soft
+//              (a FAIL since PRIVACY_RETENTION_REQUIRED became true), or is missing: it is built in every mode, soft
 //              launch included (Rules 8d v7.6: Meta lead forms link to it), so a build without it is a FAIL
 //   noindex    a non-indexable build emits a sitemap, advertises one, or a page or path lacks noindex (PR 2 item 22)
 //   wording    "Book a call", "Broker", "Real Estate Consultant", a Gmail address or "Royals Field" on any page
@@ -18,8 +18,9 @@ import { fileURLToPath } from 'node:url';
 import { LEAD_CAPTURE } from '../src/lib/golive.ts';
 import { decodeEntities, stripScripts, stripStyles, stripTags } from './html-text.mjs';
 
-// The lawyer-approved Privacy PR flips this ONE constant to true; from then on missing retention periods fail the build.
-export const PRIVACY_RETENTION_REQUIRED = false;
+// True since 1 January 2027, when the Privacy page gained its retention periods (owner's one-time exception to the
+// lawyer-first rule): a build whose Privacy page lacks them fails.
+export const PRIVACY_RETENTION_REQUIRED = true;
 
 export const TITLE_MAX = 60;
 export const DESC_MIN = 70;

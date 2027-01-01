@@ -36,12 +36,12 @@ const replaceIn = (f, from, to) => ({ read, write }) => {
   write(f, h.replace(from, to));
 };
 
-test('the real build passes every rule (Privacy retention is a warning until PRIVACY_RETENTION_REQUIRED)', () => {
+test('the real build passes every rule (Privacy retention periods included)', () => {
   const r = checkReadiness(dist, { indexable });
   assert.deepEqual(r.filter((x) => x.level === 'FAIL'), []);
   assert.deepEqual(checkReadiness(LEAD, LEAD_OPTS).filter((x) => x.level === 'FAIL'), [], 'the lead-capture build passes too');
   for (const w of r.filter((x) => x.level === 'WARN')) console.log(`WARNING (launch readiness, ${w.rule}): ${w.message}`);
-  assert.equal(PRIVACY_RETENTION_REQUIRED, false, 'flipped to true only by the lawyer-approved Privacy PR');
+  assert.equal(PRIVACY_RETENTION_REQUIRED, true, 'the Privacy page must state its retention periods');
   assert.deepEqual(RULES, ['links', 'insights', 'meta', 'privacy', 'noindex', 'wording', 'whatsapp']);
 });
 
@@ -80,14 +80,12 @@ test('meta: a title over 60 characters, or a description under 70 or over 160, f
   }
 });
 
-test('privacy: missing retention periods warn now, fail once PRIVACY_RETENTION_REQUIRED is true, pass when present', () => {
-  const r = checkReadiness(LEAD, { ...LEAD_OPTS, privacyRequired: false }).filter((x) => x.rule === 'privacy');
-  assert.equal(r.length, 1);
-  assert.equal(r[0].level, 'WARN');
-  assert.deepEqual(fails(checkReadiness(LEAD, { ...LEAD_OPTS, privacyRequired: true })), ['privacy']);
-  const ok = replaceIn('privacy.html', '</main>', '<p>Kept 30 days, 24 months and 12 months.</p></main>');
-  assert.deepEqual(seeded(ok, { ...LEAD_OPTS, privacyRequired: true }, LEAD), []);
-  assert.deepEqual(seeded(replaceIn('privacy.html', '</main>', '<p>Kept 30 days and 730 days.</p></main>'), { ...LEAD_OPTS, privacyRequired: true }, LEAD), ['privacy']);
+test('privacy: the page states its retention periods; a build that loses one fails', () => {
+  assert.deepEqual(checkReadiness(LEAD, LEAD_OPTS).filter((x) => x.rule === 'privacy'), [], 'no failure and no warning');
+  for (const p of ['30 days', '24 months', '12 months']) {
+    const drop = ({ read, write }) => { const h = read('privacy.html'); assert.ok(h.includes(p), p); write('privacy.html', h.replaceAll(p, 'some time')); };
+    assert.deepEqual(seeded(drop, LEAD_OPTS, LEAD), ['privacy'], p);
+  }
   // With lead capture a missing Privacy page fails.
   assert.deepEqual(seeded(({ file }) => rmSync(file('privacy.html')), LEAD_OPTS, LEAD), ['privacy']);
 });

@@ -32,7 +32,7 @@ test('switch OFF: no link after an enquiry, no Privacy line, page still built bu
   assert.equal(r.status, 0, r.log);
   assert.doesNotMatch(html(r.out, 'contact.html'), /id="lead-next"|data-profile=/);
   assert.doesNotMatch(html(r.out, 'privacy.html'), /investor profile/i);
-  assert.match(html(r.out, 'privacy.html'), /28 November 2026/);
+  assert.match(html(r.out, 'privacy.html'), /1 January 2027/);
   assert.match(html(r.out, 'investor-profile.html'), /<meta name="robots" content="noindex,nofollow">/);
   assert.ok(!/investor-profile/.test(readFileSync(join(r.out, 'sitemap-0.xml'), 'utf8')));
 });
@@ -45,8 +45,9 @@ test('switch ON: link after an enquiry for buy, invest and abroad only; Privacy 
   assert.match(contact, /id="lead-next"/);
   const priv = html(r.out, 'privacy.html');
   assert.match(priv, /optional investor profile/);
+  assert.match(priv, /and any investor profile added to them, are deleted 24 months after the enquiry/);
   assert.match(priv, /never published or sent to social media or advertising tools/);
-  assert.match(priv, /28 November 2026/);
+  assert.match(priv, /1 January 2027/);
   assert.match(html(r.out, 'investor-profile.html'), /<meta name="robots" content="noindex,nofollow">/);
   assert.ok(!/investor-profile/.test(readFileSync(join(r.out, 'sitemap-0.xml'), 'utf8')));
 });
