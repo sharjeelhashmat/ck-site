@@ -145,11 +145,11 @@ export function yearToDate(rows: TotalsRow[], asOf: string) {
 }
 
 /**
- * The date the year-to-date totals of a body run to. In January the latest complete year to date is the whole year before
- * (as_of 2027-01-04: 2026-YTD12), so its totals are that year's too, never the first days of the new year under the old
- * year's period. Every other body keeps the totals to as_of.
+ * The date the year-to-date totals of a body run to. A year to date of an earlier year than the data's (in January
+ * the latest one: as_of 2027-01-04 gives 2026-YTD12; later only on request) keeps its own year's totals, to its own end
+ * date, never the new year's under the old year's period. Every other body keeps the totals to as_of.
  */
-export const totalsAsOf = (p: Period, asOf: string) => (p.id === ytdPeriod(asOf).id && p.endDate.slice(0, 4) < asOf.slice(0, 4) ? p.endDate : asOf);
+export const totalsAsOf = (p: Period, asOf: string) => (p.id.includes('-YTD') && p.endDate.slice(0, 4) < asOf.slice(0, 4) ? p.endDate : asOf);
 
 export interface ProjectsPayload { new_projects_90d: number; top_areas_90d: { area_en: string; count: number }[]; active_projects: number; pipeline_units?: number; as_of: string }
 export interface AdrecPayload { transaction_value_aed: number; sales_value_aed: number; mortgage_value_aed: number; year: number }

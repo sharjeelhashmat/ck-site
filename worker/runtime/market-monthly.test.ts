@@ -130,7 +130,8 @@ describe('monthly website, latest figures for posts (dry run, 15 Dec 2026 to 5 J
     expect(await publishMonthly(cf.DB, dubai('2027-01-05T10:37:00'))).toEqual({ status: 'published', month: '2026-12' });
     const site = await json('/market/areas?period=ytd');
     expect([site.period, site.dubai.as_of, site.dubai.ytd.as_of]).toEqual(['2026-YTD12', '2026-12-31', '2026-12-31']);
-    expect((await json('/market/launches')).abu_dhabi.sales_value_bn).toBe(161);
+    // Read in January, 2026's total cannot be told from a stale one: the last December reading stays (sql.ts adrecAccepted).
+    expect((await json('/market/launches')).abu_dhabi).toMatchObject({ sales_value_bn: 158, year: 2026, as_of: '2026-12-20' });
     expect((await json('/market/area/Business%20Bay?period=ytd')).area.value_bn).toBe(15.2); // 10 + 2.1 + 3.1
     expect((await get('/market/area/Nowhere?period=ytd')).status).toBe(404);
     expect(await publishMonthly(cf.DB, dubai('2027-01-05T11:07:00'))).toEqual({ status: 'current', month: '2026-12' });
@@ -144,7 +145,7 @@ describe('monthly website, latest figures for posts (dry run, 15 Dec 2026 to 5 J
     expect(await ad('?view=latest')).toEqual([2027, 2]);
     await cf.DB.exec("DELETE FROM market_cache WHERE key LIKE 'site:%'"); // December not published yet
     expect(await publishMonthly(cf.DB, dubai('2027-01-06T11:07:00'))).toEqual({ status: 'published', month: '2026-12' });
-    expect(await ad('')).toEqual([2026, 161]);
+    expect(await ad('')).toEqual([2026, 158]);
     expect((await json('/market/areas?period=ytd')).dubai.ytd.sales_bn).toBe(65.3);
   });
 

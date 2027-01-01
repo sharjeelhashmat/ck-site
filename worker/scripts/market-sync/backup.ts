@@ -12,19 +12,20 @@ import { DLD_SINCE, safeUrl, type AreaMonth, type MonthTotal } from './dld.ts';
 export const BACKUP_BASE = 'https://datadubai.ae';
 /** One gzip JSON file per calendar month of registered sales, mortgages and gifts (from /transactions.json). */
 export const backupMonthUrl = (month: string) => `${BACKUP_BASE}/data/dld/m/t/${month}.json.gz`;
-/** The current month and the 3 before it must all be read (only the current month's file may not exist yet). */
-export const BACKUP_MONTHS_BACK = 3;
 /**
- * Older months are read too, newest first, back to this many months: backup rows are written from the month of the last
- * official write on (sql.ts), so the files must reach that month however long Data.Dubai stays unavailable (official data
- * to Nov 2026 would otherwise fail the guard from 1 Mar 2027). An older file that cannot be read only ends this
- * extension: the guard in sql.ts still refuses the run when the official data ends before the first month read.
+ * The current month and the 3 before it, always four files. They all must be read; only the current month's file may not
+ * exist yet. Backup months older than these stay in D1 as the earlier backup runs wrote them (sql.ts), so the range never
+ * has to reach back to the last official month, however long Data.Dubai stays unavailable.
  */
-export const BACKUP_MAX_MONTHS_BACK = 12;
+export const BACKUP_MONTHS_BACK = 3;
 export const BACKUP_TIMEOUT_MS = 120_000;
 export const BACKUP_RETRY_WAITS_MS = [5_000, 20_000, 60_000] as const;
-/** One retry only for the older months, so a slow source never holds the job for long. */
-export const BACKUP_OLDER_RETRY_WAITS_MS = [5_000] as const;
+/**
+ * Time limits for the whole credit check and the whole download, whatever the number of slow answers and retries: the
+ * apply job has 20 minutes for everything. Past the limit the backup fails (recorded; the next run tries again).
+ */
+export const CREDIT_BUDGET_MS = 3 * 60_000;
+export const BACKUP_BUDGET_MS = 8 * 60_000;
 export const BACKUP_MAX_BYTES = 30_000_000;
 /** A complete month below this many rows is not believable (official months since 2025 hold 13,000 to 25,000). */
 export const BACKUP_MIN_ROWS_FULL_MONTH = 5_000;
@@ -65,10 +66,10 @@ export function addMonths(month: string, k: number): string {
   return d.toISOString().slice(0, 7);
 }
 
-/** Today's month and the `back` months before it, oldest first, never before DLD_SINCE. */
-export function backupMonths(today: string, back: number = BACKUP_MONTHS_BACK): string[] {
+/** The months to read, oldest first: today's month and BACKUP_MONTHS_BACK before it, never before DLD_SINCE. */
+export function backupMonths(today: string): string[] {
   const out: string[] = [];
-  for (let k = back; k >= 0; k--) {
+  for (let k = BACKUP_MONTHS_BACK; k >= 0; k--) {
     const m = addMonths(today.slice(0, 7), -k);
     if (m >= DLD_SINCE.slice(0, 7)) out.push(m);
   }
@@ -157,13 +158,15 @@ const sleepReal = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 export class BackupNotFound extends Error {}
 
 /** One month file: retried on network errors, timeouts and 5xx; gunzipped when the body is still gzip. */
-export async function fetchMonth(ctx: BackupCtx, month: string, waits: readonly number[] = BACKUP_RETRY_WAITS_MS): Promise<unknown> {
+export async function fetchMonth(ctx: BackupCtx, month: string, deadline = Infinity): Promise<unknown> {
   const url = backupMonthUrl(month);
   const sleep = ctx.sleep ?? sleepReal;
   for (let attempt = 0; ; attempt++) {
     let status = 0;
+    const left = deadline - ctx.now().getTime();
+    if (left <= 0) throw new Error(`backup ${month}: over the ${BACKUP_BUDGET_MS / 60_000} minute limit for the download`);
     try {
-      const res = await ctx.fetch(url, { headers: { accept: 'application/json, application/gzip' }, signal: AbortSignal.timeout(BACKUP_TIMEOUT_MS) });
+      const res = await ctx.fetch(url, { headers: { accept: 'application/json, application/gzip' }, signal: AbortSignal.timeout(Math.min(BACKUP_TIMEOUT_MS, left)) });
       status = res.status;
       if (res.ok) {
         const buf = Buffer.from(await res.arrayBuffer());
@@ -179,9 +182,9 @@ export async function fetchMonth(ctx: BackupCtx, month: string, waits: readonly 
       if (msg.startsWith(`backup ${month}:`)) throw e;
       if (e instanceof SyntaxError) throw new Error(`backup ${month}: ${safeUrl(url)} is not JSON`);
     }
-    if (attempt >= waits.length) throw new Error(`backup ${month}: ${safeUrl(url)} failed after ${attempt + 1} tries${status ? ` (HTTP ${status})` : ''}`);
-    ctx.log(`backup ${month}: retry ${attempt + 1} of ${waits.length}${status ? ` after HTTP ${status}` : ''}`);
-    await sleep(waits[attempt]!);
+    if (attempt >= BACKUP_RETRY_WAITS_MS.length) throw new Error(`backup ${month}: ${safeUrl(url)} failed after ${attempt + 1} tries${status ? ` (HTTP ${status})` : ''}`);
+    ctx.log(`backup ${month}: retry ${attempt + 1} of ${BACKUP_RETRY_WAITS_MS.length}${status ? ` after HTTP ${status}` : ''}`);
+    await sleep(BACKUP_RETRY_WAITS_MS[attempt]!);
   }
 }
 
@@ -191,19 +194,21 @@ const tooThin = (month: string, rows: number) => `backup ${month}: only ${rows} 
  * Reads and aggregates the backup months. Any of the current and BACKUP_MONTHS_BACK earlier months that cannot be read or
  * does not validate fails the whole backup, with one exception: the source creates a month's file with that month's first
  * registrations, so a 404 for the current month means "not published yet" and the earlier months are still used (1 Jan
- * 2027, run 165: the missing January file discarded December). Older months then extend the range (BACKUP_MAX_MONTHS_BACK).
+ * 2027, run 165: the missing January file discarded December). If that file stays missing, the data's date stops moving and
+ * the health monitor alerts (src/monitor.ts AS_OF_STALE_DAYS).
  */
 export async function readBackup(ctx: BackupCtx, today: string): Promise<BackupResult> {
   const months = backupMonths(today);
   const thisMonth = today.slice(0, 7);
   const agg = new BackupAggregator(today);
-  let firstMonth = months[0]!;
+  const firstMonth = months[0]!;
+  const deadline = ctx.now().getTime() + BACKUP_BUDGET_MS;
   let notPublished: string | undefined;
   try {
     for (const m of months) {
       let raw: unknown;
       try {
-        raw = await fetchMonth(ctx, m);
+        raw = await fetchMonth(ctx, m, deadline);
       } catch (e) {
         if (!(e instanceof BackupNotFound) || m !== thisMonth) throw e;
         notPublished = m;
@@ -213,25 +218,9 @@ export async function readBackup(ctx: BackupCtx, today: string): Promise<BackupR
       agg.file(m, raw);
       if (m < thisMonth && agg.months[m]! < BACKUP_MIN_ROWS_FULL_MONTH) throw new Error(tooThin(m, agg.months[m]!));
     }
-    for (const m of backupMonths(today, BACKUP_MAX_MONTHS_BACK).filter((x) => x < months[0]!).reverse()) {
-      try {
-        const raw = await fetchMonth(ctx, m, BACKUP_OLDER_RETRY_WAITS_MS);
-        // Checked on its own first, so a bad older file leaves nothing behind in the real aggregate.
-        const probe = new BackupAggregator(today);
-        probe.file(m, raw);
-        if (probe.rowsTotal < BACKUP_MIN_ROWS_FULL_MONTH) throw new Error(tooThin(m, probe.rowsTotal));
-        if (probe.rowsBad > probe.rowsTotal * 0.01) throw new Error(`backup ${m}: ${probe.rowsBad} bad rows of ${probe.rowsTotal} (over 1%)`);
-        agg.file(m, raw);
-        firstMonth = m;
-      } catch (e) {
-        ctx.log(`${e instanceof Error ? e.message : String(e)}: the backup starts at ${firstMonth}`);
-        break;
-      }
-    }
     if (agg.rowsBad > agg.rowsTotal * 0.01) throw new Error(`backup: ${agg.rowsBad} bad rows of ${agg.rowsTotal} (over 1%)`);
     if (!agg.asOf) throw new Error('backup: no dated rows');
-    const read = Object.fromEntries(Object.entries(agg.months).sort(([a], [b]) => a.localeCompare(b)));
-    return { ok: true, firstMonth, asOf: agg.asOf, rowsTotal: agg.rowsTotal, rowsBad: agg.rowsBad, areaMonths: agg.areaMonths(), monthTotals: agg.monthTotals(), months: read, ...(notPublished ? { notPublished } : {}) };
+    return { ok: true, firstMonth, asOf: agg.asOf, rowsTotal: agg.rowsTotal, rowsBad: agg.rowsBad, areaMonths: agg.areaMonths(), monthTotals: agg.monthTotals(), months: agg.months, ...(notPublished ? { notPublished } : {}) };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e), firstMonth, asOf: '', rowsTotal: agg.rowsTotal, rowsBad: agg.rowsBad, areaMonths: [], monthTotals: [], months: {} };
   }
@@ -243,8 +232,11 @@ export async function readBackup(ctx: BackupCtx, today: string): Promise<BackupR
  * figures would appear without the credit that the CC BY 4.0 licence requires. Fails closed on any error.
  */
 export async function creditLive(ctx: BackupCtx): Promise<{ worker: boolean; site: boolean }> {
+  const deadline = ctx.now().getTime() + CREDIT_BUDGET_MS;
   const get = async (url: string) => {
-    const res = await ctx.fetch(url, { headers: { accept: '*/*' }, signal: AbortSignal.timeout(30_000) });
+    const left = deadline - ctx.now().getTime();
+    if (left <= 0) throw new Error('credit check: over its time limit');
+    const res = await ctx.fetch(url, { headers: { accept: '*/*' }, signal: AbortSignal.timeout(Math.min(30_000, left)) });
     return res.ok ? res.text() : '';
   };
   let worker = false;

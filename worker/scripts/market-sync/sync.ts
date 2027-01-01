@@ -543,6 +543,9 @@ export async function tryBackup(ctx: Ctx, dld: ValidDld) {
   return { tx, errors: [] as string[], notes: [`official DLD not delivered (${official}); backup written from ${BACKUP_CREDIT}, months from the official cutoff on (read ${months})`], summary: `written from ${b.firstMonth} (${months})` };
 }
 
+/** Same limit as the health monitor's AS_OF_STALE_DAYS (src/monitor.ts). */
+export const AS_OF_WARN_DAYS = 7;
+
 export async function runApply(ctx: Ctx, dld: ValidDld) {
   const started = ctx.now();
   const runId = ctx.uuid();
@@ -576,6 +579,9 @@ export async function runApply(ctx: Ctx, dld: ValidDld) {
     if (tx) notes.push(`${message(e)} (Abu Dhabi figures kept from the last good read)`);
     else errors.push(message(e));
   }
+  // The data's own date, not the run's: a source that answers but stops moving must be visible (the monitor emails it).
+  const age = tx ? Math.floor((Date.parse(dld.today) - Date.parse(tx.asOf)) / 86_400_000) : 0;
+  if (age > AS_OF_WARN_DAYS) notes.push(`STALE DATA: the newest Dubai transaction is ${tx!.asOf}, ${age} days old (limit ${AS_OF_WARN_DAYS})`);
   const finished = ctx.now();
   const sql = buildSql({ runId, startedAt: started.toISOString(), finishedAt: finished.toISOString(), dld: tx, rowsTotal, rowsBad, projects: dld.projects, adrec, errors, notes, uuid: ctx.uuid, dldWaiting: waiting });
   const summary: Record<string, string | number> = {
@@ -627,6 +633,7 @@ async function main(): Promise<number> {
     writeFileSync(arg('--state'), JSON.stringify({ run_id: r.runId }) + '\n');
     report('market-data-sync: apply', r.summary);
     if (r.summary.errors !== 'none') console.log(`::warning title=market-data-sync::${String(r.summary.errors).slice(0, 500)} (recorded in D1; the Check step will fail this run)`);
+    if (String(r.summary.backup).startsWith('failed') || /STALE DATA/.test(String(r.summary.notes))) console.log(`::warning title=market-data-sync::${String(r.summary.notes).slice(0, 500)}`);
     return 0;
   }
   if (mode === 'check') {

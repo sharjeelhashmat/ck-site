@@ -10,7 +10,6 @@ import { fileURLToPath } from 'node:url';
 import { GOLIVE_TEST } from './helpers/golive.mjs';
 import { BUILD, PERSON_IDS, SITEMAP_LINE, leadCaptureDist } from './helpers/build-mode.mjs';
 import { checkArticle } from '../src/lib/intel.mjs';
-import { loadPublic } from '../src/lib/intel-data.mjs';
 import { pageTitle } from '../src/lib/seo.mjs';
 import { jsonLd } from '../src/lib/jsonld.mjs';
 import { decodeEntities, stripScripts, stripTags } from '../scripts/html-text.mjs';
@@ -71,15 +70,28 @@ test('22: public build is unchanged: robots advertises the sitemap, no X-Robots-
   for (const p of ['/areas', '/areas/downtown-dubai', '/areas/hudayriyat-island', '/areas/zayed-city', '/buy', '/invest', '/investment-approach', '/contact']) {
     assert.match(s, new RegExp(p + '<'), p);
   }
-  // Insights and every published article enter the sitemap together, and only while enough articles are inside their review
-  // date (decision 5); archived ones never do. The expectation follows that rule on the build's own date: a fixed list
-  // failed every CI run once two articles passed their review date (21 Dec 2026) with nothing wrong in the build.
-  const live = loadPublic().insightsLive;
-  for (const p of ['/insights', '/insights/costs-investors-forget-before-yield', '/insights/does-rising-transaction-value-mean-rising-prices', '/insights/dubai-2026-so-far-official-numbers']) {
-    (live ? assert.match : assert.doesNotMatch)(s, new RegExp(p + '<'), p);
-  }
-  assert.match(readFileSync(join(out, 'insights.html'), 'utf8'), live ? /<meta name="robots" content="index,follow/ : /<meta name="robots" content="noindex/);
   assert.doesNotMatch(s, /dubai-q1-2026-who-is-buying|dubai-august-2026-market-view/);
+});
+
+// Decision 5: Insights and every published article are in the sitemap (and indexable) together, while at least 3 published
+// articles are on or before their review date. The expectation is worked out here from the article files' own dates, not
+// from the code under test, and the build is made on both sides of the day the third article runs out.
+test('22: Insights in the public sitemap follows the articles\' own review dates, on both sides of the boundary and today', () => {
+  const dir = join(root, 'src/data/insights');
+  const published = readdirSync(dir).map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8'))).filter((a) => a.status === 'published');
+  assert.ok(published.length >= 3, 'at least 3 published articles');
+  const lastDay = published.map((a) => a.reviewBy).sort().reverse()[2]; // the last day 3 articles are still in date
+  const dayAfter = new Date(Date.parse(`${lastDay}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  const today = process.env.INTEL_TODAY || new Date().toISOString().slice(0, 10);
+  const paths = ['/insights', ...published.map((a) => `/insights/${a.slug}`)];
+  for (const [day, listed, out] of [[lastDay, true], [dayAfter, false], [today, today <= lastDay, pub()]]) {
+    const o = out ?? build({ ...PUBLIC, INTEL_TODAY: day });
+    const s = readFileSync(join(o, 'sitemap-0.xml'), 'utf8');
+    for (const p of paths) assert.equal(s.includes(`${p}</loc>`), listed, `${p} on ${day}`);
+    const h = readFileSync(join(o, 'insights.html'), 'utf8');
+    assert.equal(/<meta name="robots" content="index,follow/.test(h), listed, `robots on ${day}`);
+    assert.match(s, /\/areas</, 'the rest of the sitemap does not depend on it');
+  }
 });
 
 // ---------- 18. CSP connect-src from the data-worker origins in the built HTML ----------

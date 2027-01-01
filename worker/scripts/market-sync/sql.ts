@@ -29,15 +29,31 @@ export interface BuildInput {
 
 export const q = (s: string) => `'${s.replace(/'/g, "''")}'`;
 const n = (x: number) => (Number.isFinite(x) ? String(Math.round(x * 100) / 100) : '0');
-/** A column of the newest stored ADREC row. */
-const lastAdrec = (col: string) => `(SELECT ${col} FROM market_stats WHERE source = 'adrec_ytd' ORDER BY fetched_at DESC LIMIT 1)`;
+/** The newest stored ADREC reading: its year, its total, its payload. */
+const lastAdrec = (expr: string) => `(SELECT ${expr} FROM market_stats WHERE source = 'adrec_ytd' ORDER BY fetched_at DESC LIMIT 1)`;
+/** A year to date below this share of the last stored total has restarted; at or above it, it is the same year's. */
+export const ADREC_RESTART_RATIO = 0.5;
+/** With nothing stored to compare with, a reading is trusted from this month on (before it, it may be last year's). */
+export const ADREC_FIRST_TRUSTED_MONTH = 4;
+/** The Dubai day of the read, in the reading's own year: the 02:07 Dubai run is still the day before in UTC. */
+const adrecDay = (a: AdrecYtd, finishedAt: string) => {
+  const day = new Date(Date.parse(finishedAt) + 4 * 3600_000).toISOString().slice(0, 10);
+  return day.slice(0, 4) === String(a.year) ? day : `${a.year}-12-31`; // a run that crosses midnight on 31 December
+};
 /**
- * The ADREC feed names no year, so the run stamps its own. A year to date restarts on 1 January: a reading in a new year
- * that is not below the last stored total of the year before is still that old year, and is stored as such, dated
- * 31 December. Evaluated in SQL, against the stored row.
+ * 1 when the reading surely belongs to the run's year, else 0. The feed names neither a year nor a date, so the last
+ * stored reading decides, in SQL: in the same year the total may move (revisions included) but not collapse (the feed
+ * restarted before midnight); in a new year it must have restarted. Anything else (last year's total still shown in
+ * January, unchanged, revised up or down) is not stored under any year or date: the last good reading stays, the run
+ * says so, and adrec_ok = 0 makes the health monitor alert after 8 days.
  */
-const adrecIsPriorYear = (a: AdrecYtd) =>
-  `COALESCE(json_extract(${lastAdrec('payload_json')}, '$.year') = ${a.year - 1} AND ${a.transaction_value_aed} >= json_extract(${lastAdrec('payload_json')}, '$.transaction_value_aed'), 0)`;
+function adrecAccepted(a: AdrecYtd, runDate: string): string {
+  const year = lastAdrec("json_extract(payload_json, '$.year')");
+  const half = `${ADREC_RESTART_RATIO} * ${lastAdrec("json_extract(payload_json, '$.transaction_value_aed')")}`;
+  const first = Number(runDate.slice(5, 7)) >= ADREC_FIRST_TRUSTED_MONTH ? 1 : 0;
+  return `(CASE WHEN ${year} IS NULL THEN ${first} WHEN ${year} = ${a.year} THEN ${a.transaction_value_aed} >= ${half} WHEN ${year} < ${a.year} THEN ${a.transaction_value_aed} < ${half} ELSE 0 END)`;
+}
+export const ADREC_HELD_NOTE = "adrec: the figures cannot be this year's (not stored; Abu Dhabi kept from the last good read)";
 const CHUNK = 200;
 // Cached bodies are a few hundred bytes each: 100 per statement stays well under D1's 100 KB statement limit.
 const CACHE_CHUNK = 100;
@@ -50,10 +66,13 @@ export const GUARD_RATIO = 0.9;
 export const GUARD_BASELINE_FROM = '2026-12-08T14:30:00.000Z';
 /**
  * Backup (backup.ts): the first month that is not official, i.e. the month of the newest official write's as_of. Backup
- * rows replace D1 rows from this month on; every earlier month stays official. Official runs are dld_status 'written',
- * backup runs 'written_backup', so this never moves forward on a backup run.
+ * rows replace D1 rows from this month on (the months read only); every
+ * earlier month stays official. Official runs are dld_status 'written', backup runs 'written_backup', so this never moves forward on a backup run.
  */
 export const OFFICIAL_CUTOFF = "(SELECT substr(as_of, 1, 7) FROM market_sync_runs WHERE dld_status = 'written' AND as_of IS NOT NULL ORDER BY started_at DESC LIMIT 1)";
+
+/** A YYYY-MM SQL expression as a running month number. */
+const monthNo = (m: string) => `CAST(substr(${m}, 1, 4) AS INTEGER) * 12 + CAST(substr(${m}, 6, 2) AS INTEGER)`;
 
 function chunks<T>(a: T[], size = CHUNK): T[][] {
   const out: T[][] = [];
@@ -107,14 +126,19 @@ export function buildSql(x: BuildInput): string {
   const jsError = [...x.errors, ...(x.notes ?? [])].join('; ').slice(0, 900);
   const backup = x.dld?.backup ?? null;
   const sanity = backup
-    ? `backup: the official DLD data ends before ${backup.firstMonth}, the first month the backup read`
+    ? `backup: the stored DLD data has a gap before ${backup.firstMonth}, the first month the backup read`
     : `dld_transactions: rows_total ${x.rowsTotal} is below ${GUARD_RATIO * 100}% of the previous run`;
   // pass = 1 when the DLD aggregates exist and rows_total >= 90% of the last official run since GUARD_BASELINE_FROM (or
-  // there is none). A backup run instead needs official data reaching its first month (no gap between the two).
+  // there is none). A backup run instead needs no gap before its first month: the newest write of either kind reaches
+  // that month (so every month before it was last written after it ended), and each month from the official cutoff to it
+  // is stored. Official data may therefore end any time ago, as long as the backup itself was not away for 3 months.
   const pass = !x.dld
     ? '0'
     : backup
-      ? `(SELECT CASE WHEN c IS NOT NULL AND c >= ${q(backup.firstMonth)} THEN 1 ELSE 0 END FROM (SELECT ${OFFICIAL_CUTOFF} AS c))`
+      ? `(SELECT CASE WHEN c IS NULL THEN 0 WHEN c >= ${q(backup.firstMonth)} THEN 1
+  WHEN newest >= ${q(backup.firstMonth)} AND (SELECT COUNT(DISTINCT month) FROM dld_month_totals WHERE trans_group = 'Sales' AND month >= c AND month < ${q(backup.firstMonth)})
+    = (${monthNo(q(backup.firstMonth))}) - (${monthNo('c')}) THEN 1 ELSE 0 END
+  FROM (SELECT ${OFFICIAL_CUTOFF} AS c, (SELECT substr(as_of, 1, 7) FROM market_sync_runs WHERE dld_written = 1 AND as_of IS NOT NULL ORDER BY started_at DESC LIMIT 1) AS newest))`
       : `(SELECT CASE WHEN prev IS NULL OR ${x.dld.rowsTotal} >= ${GUARD_RATIO} * prev THEN 1 ELSE 0 END FROM (SELECT (SELECT rows_total FROM market_sync_runs WHERE dld_written = 1 AND dld_status = 'written' AND started_at >= ${q(GUARD_BASELINE_FROM)} ORDER BY started_at DESC LIMIT 1) AS prev))`;
   // ok: no failure recorded. A week waiting for the UAE runner is not a failure (no email for an offline PC).
   const okExpr = x.errors.length ? '0' : x.dld ? 'g.pass' : x.dldWaiting ? '1' : '0';
@@ -122,14 +146,15 @@ export function buildSql(x: BuildInput): string {
   const errExpr = x.dld
     ? `CASE WHEN g.pass = 1 THEN ${jsError ? q(jsError) : 'NULL'} ELSE ${q([jsError, sanity].filter(Boolean).join('; '))} END`
     : jsError ? q(jsError) : x.dldWaiting ? 'NULL' : q('dld_transactions: not read');
-  // Backup rows go only into the months from the official cutoff on.
-  const months = backup ? ` AND month >= ${OFFICIAL_CUTOFF}` : '';
-  const monthCol = backup ? ` AND column2 >= ${OFFICIAL_CUTOFF}` : ''; // dld_area_month VALUES: column2 = month
-  const totalsMonthCol = backup ? ` AND column1 >= ${OFFICIAL_CUTOFF}` : ''; // dld_month_totals VALUES: column1 = month
+  // Backup rows go only into the months read, from the official cutoff on; older backup months stay as they are.
+  const from = backup ? `MAX(${OFFICIAL_CUTOFF}, ${q(backup.firstMonth)})` : '';
+  const months = backup ? ` AND month >= ${from}` : '';
+  const monthCol = backup ? ` AND column2 >= ${from}` : ''; // dld_area_month VALUES: column2 = month
+  const totalsMonthCol = backup ? ` AND column1 >= ${from}` : ''; // dld_month_totals VALUES: column1 = month
   const out: string[] = [
     `-- market-data-sync run ${x.runId}. Generated; applied once with wrangler d1 execute --remote --file.`,
     `INSERT INTO market_sync_runs (run_id, started_at, finished_at, ok, rows_total, rows_bad, as_of, error, dld_written, dld_status, adrec_ok)
-SELECT ${id}, ${q(x.startedAt)}, ${q(x.finishedAt)}, ${okExpr}, ${x.rowsTotal}, ${x.rowsBad}, ${x.dld ? q(x.dld.asOf) : 'NULL'}, ${errExpr}, g.pass, ${statusExpr}, ${x.adrec ? 1 : 0}
+SELECT ${id}, ${q(x.startedAt)}, ${q(x.finishedAt)}, ${okExpr}, ${x.rowsTotal}, ${x.rowsBad}, ${x.dld ? q(x.dld.asOf) : 'NULL'}, ${errExpr}, g.pass, ${statusExpr}, ${x.adrec ? adrecAccepted(x.adrec, adrecDay(x.adrec, x.finishedAt)) : 0}
 FROM (SELECT ${pass} AS pass) AS g;`,
   ];
   if (x.dld) {
@@ -160,26 +185,24 @@ WHERE ${written};`);
   if (x.projects) {
     out.push(`INSERT INTO market_stats (id, source, payload_json, as_of, fetched_at) VALUES (${q(x.uuid())}, 'dld_projects', ${q(JSON.stringify(x.projects))}, ${q(x.projects.as_of)}, ${q(x.finishedAt)});`);
   }
+  const adrecOk = `(SELECT adrec_ok FROM market_sync_runs WHERE run_id = ${id}) = 1`;
   if (x.adrec) {
-    // Stored only when the figures differ from the last stored ones; as_of is the run date (or the old year's end).
-    const old = adrecIsPriorYear(x.adrec);
-    const payload = `CASE WHEN ${old} THEN ${q(JSON.stringify({ ...x.adrec, year: x.adrec.year - 1 }))} ELSE ${q(JSON.stringify(x.adrec))} END`;
-    const asOf = `CASE WHEN ${old} THEN ${q(`${x.adrec.year - 1}-12-31`)} ELSE ${q(x.finishedAt.slice(0, 10))} END`;
+    // Stored only when the run accepted them (adrecAccepted) and they differ from the last stored ones; as_of is the run's Dubai date.
+    const payload = q(JSON.stringify(x.adrec));
     out.push(`INSERT INTO market_stats (id, source, payload_json, as_of, fetched_at)
-SELECT ${q(x.uuid())}, 'adrec_ytd', ${payload}, ${asOf}, ${q(x.finishedAt)}
-WHERE COALESCE(${lastAdrec('payload_json')}, '') <> ${payload};`);
+SELECT ${q(x.uuid())}, 'adrec_ytd', ${payload}, ${q(adrecDay(x.adrec, x.finishedAt))}, ${q(x.finishedAt)}
+WHERE ${adrecOk} AND COALESCE(${lastAdrec('payload_json')}, '') <> ${payload};`);
+    out.push(`UPDATE market_sync_runs SET error = CASE WHEN error IS NULL THEN '' ELSE error || '; ' END || ${q(ADREC_HELD_NOTE)} WHERE run_id = ${id} AND adrec_ok = 0;`);
   }
   // /market/launches. Only when this run read both sources; otherwise the row is removed and the Worker computes the
-  // body live from the latest stored figures. ADREC figures are stored only when they change, so their as_of and
-  // year are read from the stored row (it may predate this run).
+  // body live from the latest stored figures. ADREC figures are stored only when they change, so their as_of is read
+  // from the stored row (it may predate this run).
+  out.push(`DELETE FROM market_cache WHERE key = ${q(cacheKey.launches)};`);
   if (x.projects && x.adrec) {
     const abuDhabi = launchesAbuDhabi({ payload: x.adrec, as_of: '' });
     const body = q(JSON.stringify({ dubai: launchesDubai({ payload: x.projects, as_of: x.projects.as_of }), abu_dhabi: abuDhabi }));
-    const expr = abuDhabi ? `json_set(${body}, '$.abu_dhabi.as_of', ${lastAdrec('as_of')}, '$.abu_dhabi.year', json_extract(${lastAdrec('payload_json')}, '$.year'))` : body;
-    out.push(`INSERT INTO market_cache (key, body, computed_at) VALUES (${q(cacheKey.launches)}, ${expr}, ${q(x.finishedAt)})
-ON CONFLICT(key) DO UPDATE SET body = excluded.body, computed_at = excluded.computed_at;`);
-  } else {
-    out.push(`DELETE FROM market_cache WHERE key = ${q(cacheKey.launches)};`);
+    const expr = abuDhabi ? `json_set(${body}, '$.abu_dhabi.as_of', ${lastAdrec('as_of')})` : body;
+    out.push(`INSERT INTO market_cache (key, body, computed_at) SELECT ${q(cacheKey.launches)}, ${expr}, ${q(x.finishedAt)} WHERE ${adrecOk};`);
   }
   // Failure record in the existing events table, only when this run is not ok.
   out.push(`INSERT INTO events (id, created_at, type, lead_id, detail)

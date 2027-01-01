@@ -10,9 +10,9 @@ const T0 = new Date('2026-12-15T12:07:00Z');
 const at = (h: number) => new Date(T0.getTime() + h * 3600_000);
 const daysAgo = (d: number) => new Date(T0.getTime() - d * 86_400_000).toISOString();
 
-async function syncRun(id: string, finishedAt: string) {
-  await cf.DB.prepare(`INSERT INTO market_sync_runs (run_id, started_at, finished_at, ok, dld_written, dld_status, adrec_ok)
-    VALUES (?1, ?2, ?2, 1, 1, 'written_backup', 1)`).bind(id, finishedAt).run();
+async function syncRun(id: string, finishedAt: string, asOf: string | null = daysAgo(1).slice(0, 10)) {
+  await cf.DB.prepare(`INSERT INTO market_sync_runs (run_id, started_at, finished_at, ok, dld_written, dld_status, adrec_ok, as_of)
+    VALUES (?1, ?2, ?2, 1, 1, 'written_backup', 1, ?3)`).bind(id, finishedAt, asOf).run();
 }
 
 function deps(over: { now?: Date; site?: number | 'throw'; alertFails?: boolean; publish?: 'waiting' | 'throw' } = {}) {
@@ -90,9 +90,24 @@ describe('health monitor checks', () => {
     expect((await runMonitor(deps().d)).checks[1]!.detail).toMatch(/no successful/);
   });
 
+  it('market: written today but the data itself stopped moving: fine at 7 days, an alert email at 8, one on recovery', async () => {
+    await syncRun('r1', daysAgo(0.1), daysAgo(7).slice(0, 10));
+    expect((await runMonitor(deps().d)).checks[1]).toMatchObject({ name: 'market', ok: true });
+    await cf.DB.exec('DELETE FROM market_sync_runs');
+    await syncRun('r2', daysAgo(0.1), daysAgo(8).slice(0, 10));
+    const a = deps();
+    const r = await runMonitor(a.d);
+    expect([r.checks[1]!.ok, r.checks[1]!.detail]).toEqual([false, expect.stringMatching(/stopped moving.*newest transaction is 2026-12-07 \(limit 7 days\)/)]);
+    expect(a.mails.map((m) => m.subject)).toEqual(['ALERT: Market data check failed']);
+    await syncRun('r3', T0.toISOString());
+    const b = deps({ now: at(1) });
+    await runMonitor(b.d);
+    expect(b.mails.map((m) => m.subject)).toEqual(['RECOVERED: Market data check']);
+  });
+
   it('market: Abu Dhabi stale after 8 days even while Dubai is fresh', async () => {
-    await cf.DB.prepare(`INSERT INTO market_sync_runs (run_id, started_at, finished_at, ok, dld_written, dld_status, adrec_ok)
-      VALUES ('d1', ?1, ?1, 1, 1, 'written_backup', 0), ('a1', ?2, ?2, 1, 0, 'failed', 1)`).bind(daysAgo(1), daysAgo(8.5)).run();
+    await cf.DB.prepare(`INSERT INTO market_sync_runs (run_id, started_at, finished_at, ok, dld_written, dld_status, adrec_ok, as_of)
+      VALUES ('d1', ?1, ?1, 1, 1, 'written_backup', 0, '2026-12-14'), ('a1', ?2, ?2, 1, 0, 'failed', 1, NULL)`).bind(daysAgo(1), daysAgo(8.5)).run();
     const c = (await runMonitor(deps().d)).checks[1]!;
     expect([c.ok, c.detail]).toEqual([false, expect.stringMatching(/Abu Dhabi figures are stale/)]);
   });
