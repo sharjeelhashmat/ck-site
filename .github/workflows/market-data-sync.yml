@@ -139,10 +139,10 @@ jobs:
           cache: npm
           cache-dependency-path: worker/package-lock.json
       - run: npm ci --no-audit --no-fund
-      - name: Assert wrangler 4.171.1
+      - name: Assert wrangler 4.177.0
         run: |
           v=$(npx --no-install wrangler --version | tr -d '[:space:]')
-          [ "$v" = "4.171.1" ] || { echo "expected 4.171.1, got: $v"; exit 1; }
+          [ "$v" = "4.177.0" ] || { echo "expected 4.177.0, got: $v"; exit 1; }
           echo "version ok: $v"
       # Preflight: fail closed, never print secret values.
       - name: Preflight
@@ -210,10 +210,10 @@ jobs:
           cache: npm
           cache-dependency-path: worker/package-lock.json
       - run: npm ci --no-audit --no-fund
-      - name: Assert wrangler 4.171.1
+      - name: Assert wrangler 4.177.0
         run: |
           v=$(npx --no-install wrangler --version | tr -d '[:space:]')
-          [ "$v" = "4.171.1" ] || { echo "expected 4.171.1, got: $v"; exit 1; }
+          [ "$v" = "4.177.0" ] || { echo "expected 4.177.0, got: $v"; exit 1; }
           echo "version ok: $v"
       # Preflight: fail closed, never print secret values.
       - name: Preflight
