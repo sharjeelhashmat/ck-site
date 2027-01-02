@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "fetched_at": "2027-01-01T18:18:25.241Z",
+  "fetched_at": "2027-01-02T02:49:12.878Z",
   "source": "https://ck-lead-worker.sharjeelhashmat.workers.dev",
   "as_of": "2026-12-31",
   "as_of_by_source": {
@@ -8,14 +8,14 @@
     "dubai_projects": "2026-12-01",
     "dubai_new_projects": "2026-12-27",
     "abu_dhabi": "2026-12-31",
-    "dld_synced_at": "2027-01-01T18:06:56.609Z",
+    "dld_synced_at": "2027-01-02T02:37:46.227Z",
     "adrec_synced_at": "2026-12-31T17:50:34.279Z"
   },
   "files": {
     "status.json": {
       "endpoint": "GET /market/status",
       "raw_url": "https://raw.githubusercontent.com/sharjeelhashmat/ck-site/market-data/data/market/status.json",
-      "sha256": "0a075e74563bc03d12dd10211cd0b50959516bd334a2aeaab3da2e0265918eac"
+      "sha256": "7f7f07f09d8c321d7c23b48588cf9542a02013e21efac106c029de87dff7956f"
     },
     "areas-ytd.json": {
       "endpoint": "GET /market/areas?period=ytd&view=latest",
